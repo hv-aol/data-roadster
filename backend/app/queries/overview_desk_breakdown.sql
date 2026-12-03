@@ -7,5 +7,6 @@ SELECT
     COALESCE(SUM(repeat_participants_count), 0) AS repeat_participants
 FROM v_llm_secure_event_summary
 WHERE COALESCE(event_status, 'Not Cancelled') != 'Cancelled'
+  AND event_start_date >= (CURRENT_DATE - INTERVAL '1 year')
 GROUP BY desk_id, COALESCE(desk_name, 'Desk ' || desk_id::text)
 ORDER BY total_registrations DESC

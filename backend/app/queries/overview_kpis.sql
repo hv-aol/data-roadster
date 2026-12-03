@@ -8,6 +8,7 @@ WITH event_stats AS (
         COALESCE(SUM(repeat_participants_count), 0) AS total_repeat_participants
     FROM v_llm_secure_event_summary
     WHERE COALESCE(event_status, 'Not Cancelled') != 'Cancelled'
+      AND event_start_date >= (CURRENT_DATE - INTERVAL '1 year')
 ),
 teacher_stats AS (
     SELECT
@@ -16,6 +17,7 @@ teacher_stats AS (
         COUNT(DISTINCT teacher_code) FILTER (WHERE REPLACE(LOWER(COALESCE(employment_type, '')), ' ', '') = 'fulltime') AS full_time_teachers
     FROM v_llm_secure_teacher_performance
     WHERE COALESCE(event_status, 'Not Cancelled') != 'Cancelled'
+      AND event_start_date >= (CURRENT_DATE - INTERVAL '1 year')
 )
 SELECT
     e.total_events,

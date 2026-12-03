@@ -7,5 +7,6 @@ SELECT
 FROM v_llm_secure_event_summary
 WHERE event_start_month IS NOT NULL
   AND COALESCE(event_status, 'Not Cancelled') != 'Cancelled'
+  AND event_start_date >= (CURRENT_DATE - INTERVAL '1 year')
 GROUP BY 1
 ORDER BY 1 ASC

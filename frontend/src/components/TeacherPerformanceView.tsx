@@ -9,12 +9,21 @@ interface TeacherPerformanceViewProps {
   meta: MetaResponse | null;
 }
 
+function getDefaultDates() {
+  const today = new Date();
+  const oneYearAgo = new Date(today);
+  oneYearAgo.setFullYear(today.getFullYear() - 1);
+  const fmt = (d: Date) => d.toISOString().slice(0, 10);
+  return { from: fmt(oneYearAgo), to: fmt(today) };
+}
+
 export function TeacherPerformanceView({ meta }: TeacherPerformanceViewProps) {
+  const defaults = getDefaultDates();
   const [codesInput, setCodesInput] = useState("");
   const [employmentType, setEmploymentType] = useState("all");
   const [deskId, setDeskId] = useState("");
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState("");
+  const [dateFrom, setDateFrom] = useState(defaults.from);
+  const [dateTo, setDateTo] = useState(defaults.to);
   const [data, setData] = useState<DataFrameResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -73,11 +82,12 @@ export function TeacherPerformanceView({ meta }: TeacherPerformanceViewProps) {
             <button
               type="button"
               onClick={() => {
+                const d = getDefaultDates();
                 setCodesInput("");
                 setEmploymentType("all");
                 setDeskId("");
-                setDateFrom("");
-                setDateTo("");
+                setDateFrom(d.from);
+                setDateTo(d.to);
                 void runReport("");
               }}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"

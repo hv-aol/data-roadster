@@ -4,5 +4,6 @@ SELECT
     COALESCE(SUM(total_registered_participants), 0) AS total_registrations
 FROM v_llm_secure_event_summary
 WHERE COALESCE(event_status, 'Not Cancelled') != 'Cancelled'
+  AND event_start_date >= (CURRENT_DATE - INTERVAL '1 year')
 GROUP BY 1
 ORDER BY total_registrations DESC

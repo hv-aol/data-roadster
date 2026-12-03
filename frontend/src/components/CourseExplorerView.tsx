@@ -9,14 +9,23 @@ interface CourseExplorerViewProps {
   meta: MetaResponse | null;
 }
 
+function getDefaultDates() {
+  const today = new Date();
+  const oneYearAgo = new Date(today);
+  oneYearAgo.setFullYear(today.getFullYear() - 1);
+  const fmt = (d: Date) => d.toISOString().slice(0, 10);
+  return { from: fmt(oneYearAgo), to: fmt(today) };
+}
+
 export function CourseExplorerView({ meta }: CourseExplorerViewProps) {
+  const defaults = getDefaultDates();
   const [apexName, setApexName] = useState("");
   const [district, setDistrict] = useState("");
   const [deskId, setDeskId] = useState("");
   const [courseType, setCourseType] = useState("");
   const [status, setStatus] = useState("");
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState("");
+  const [dateFrom, setDateFrom] = useState(defaults.from);
+  const [dateTo, setDateTo] = useState(defaults.to);
   const [search, setSearch] = useState("");
   const [data, setData] = useState<DataFrameResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -50,13 +59,14 @@ export function CourseExplorerView({ meta }: CourseExplorerViewProps) {
   }, []);
 
   const resetFilters = () => {
+    const d = getDefaultDates();
     setApexName("");
     setDistrict("");
     setDeskId("");
     setCourseType("");
     setStatus("");
-    setDateFrom("");
-    setDateTo("");
+    setDateFrom(d.from);
+    setDateTo(d.to);
     setSearch("");
     void loadCourses({
       apexName: "",
@@ -64,8 +74,8 @@ export function CourseExplorerView({ meta }: CourseExplorerViewProps) {
       deskId: "",
       courseType: "",
       status: "",
-      dateFrom: "",
-      dateTo: "",
+      dateFrom: d.from,
+      dateTo: d.to,
       search: "",
     });
   };
