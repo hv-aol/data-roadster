@@ -59,7 +59,7 @@ export function ParticipantJourneyView({ meta }: ParticipantJourneyViewProps) {
         <div className="mb-3 flex items-center gap-2">
           <User className="h-4 w-4 text-indigo-600" />
           <h2 className="text-sm font-semibold text-slate-900">
-            Participant Lookup & Course Journey (`v_llm_participant_registrations`)
+            Participant Lookup & Course Journey
           </h2>
         </div>
 

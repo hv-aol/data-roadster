@@ -10,7 +10,7 @@ interface TeacherPerformanceViewProps {
 }
 
 export function TeacherPerformanceView({ meta }: TeacherPerformanceViewProps) {
-  const [codesInput, setCodesInput] = useState("TCH-101, TCH-102, TCH-103, TCH-104, TCH-105, TCH-106");
+  const [codesInput, setCodesInput] = useState("");
   const [employmentType, setEmploymentType] = useState("all");
   const [deskId, setDeskId] = useState("");
   const [dateFrom, setDateFrom] = useState("");
@@ -66,7 +66,7 @@ export function TeacherPerformanceView({ meta }: TeacherPerformanceViewProps) {
           <div className="flex items-center gap-2">
             <Users className="h-4 w-4 text-indigo-600" />
             <h2 className="text-sm font-semibold text-slate-900">
-              Teacher Performance (`v_llm_secure_teacher_performance`)
+              Teacher Performance
             </h2>
           </div>
           <div className="flex items-center gap-2">
@@ -106,7 +106,7 @@ export function TeacherPerformanceView({ meta }: TeacherPerformanceViewProps) {
               type="text"
               value={codesInput}
               onChange={(e) => setCodesInput(e.target.value)}
-              placeholder="e.g. TCH-101, TCH-102, TCH-103"
+              placeholder="Enter teacher codes (comma or space separated)"
               className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
             />
           </div>

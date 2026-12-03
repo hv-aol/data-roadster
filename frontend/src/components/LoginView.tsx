@@ -7,15 +7,9 @@ interface LoginViewProps {
   onSuccess: (user: UserSession) => void;
 }
 
-const DEMO_ACCOUNTS = [
-  { label: "Admin (Desks 1, 22)", user: "admin", pass: "admin123" },
-  { label: "C&T Desk (Desk 1)", user: "ct_analyst", pass: "ct123" },
-  { label: "National Desk (Desk 22)", user: "national_analyst", pass: "nat123" },
-];
-
 export function LoginView({ onSuccess }: LoginViewProps) {
-  const [username, setUsername] = useState("admin");
-  const [password, setPassword] = useState("admin123");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -42,7 +36,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
           </div>
           <div>
             <h1 className="text-lg font-bold tracking-tight text-slate-900">Date Roadster</h1>
-            <p className="text-xs text-slate-500">Internal Analytics Portal · Desk RBAC</p>
+            <p className="text-xs text-slate-500">Internal Analytics Portal</p>
           </div>
         </div>
 
@@ -55,6 +49,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
                 type="text"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
+                placeholder="Enter username"
                 required
                 className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
               />
@@ -69,6 +64,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
+                placeholder="Enter password"
                 required
                 className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
               />
@@ -89,25 +85,6 @@ export function LoginView({ onSuccess }: LoginViewProps) {
             {loading ? "Signing in..." : "Sign In"}
           </button>
         </form>
-
-        <div className="mt-6 border-t border-slate-100 pt-4">
-          <p className="mb-2 text-[11px] font-medium text-slate-400">Demo SQLite users (bcrypt):</p>
-          <div className="flex flex-wrap gap-1.5">
-            {DEMO_ACCOUNTS.map((acc) => (
-              <button
-                key={acc.user}
-                type="button"
-                onClick={() => {
-                  setUsername(acc.user);
-                  setPassword(acc.pass);
-                }}
-                className="rounded-md bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-indigo-50 hover:text-indigo-700"
-              >
-                {acc.label}
-              </button>
-            ))}
-          </div>
-        </div>
       </div>
     </div>
   );

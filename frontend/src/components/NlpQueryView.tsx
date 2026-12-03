@@ -6,12 +6,10 @@ import { DataTable } from "./DataTable";
 import { GraphStudio } from "./GraphStudio";
 
 const SAMPLE_PROMPTS = [
-  "Show performance for TCH-101, TCH-103, and TCH-106",
-  "Compare volunteer vs full-time teachers",
-  "Show Child & Teen Desk monthly registration trends",
-  "Which districts have the highest registrations and courses?",
-  "Top teachers ranked by student registrations and rating",
-  "Participant engagement and repeat courses by age group",
+  "Compare employment types across courses and attendance",
+  "Show monthly registration trends by Desk",
+  "Which districts have the highest registrations?",
+  "Top teachers ranked by participants attended",
 ];
 
 interface NlpQueryViewProps {
@@ -20,7 +18,7 @@ interface NlpQueryViewProps {
 }
 
 export function NlpQueryView({ llmConfig, onUpdateLlmConfig }: NlpQueryViewProps) {
-  const [question, setQuestion] = useState(SAMPLE_PROMPTS[0]);
+  const [question, setQuestion] = useState("");
   const [history, setHistory] = useState<string[]>([]);
   const [showConfig, setShowConfig] = useState(false);
   const [showSql, setShowSql] = useState(false);
