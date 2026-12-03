@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import math
 import os
 import re
+import time
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -15,6 +17,8 @@ from dotenv import load_dotenv
 
 from .schemas import ChartSuggestion, DataFrameResponse
 from .secrets import resolve_db_password
+
+logger = logging.getLogger("roadster.db")
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 QUERIES_DIR = Path(__file__).resolve().parent / "queries"
@@ -108,10 +112,14 @@ def run_query(
     *,
     desk_ids: list[int] | None = None,
 ) -> pd.DataFrame:
-    if get_backend_mode() == "postgres":
+    mode = get_backend_mode()
+    started = time.perf_counter()
+    if mode == "postgres":
         conninfo, kwargs = _get_postgres_conninfo()
         desk_str = ",".join(str(d) for d in (desk_ids if desk_ids is not None else parse_desk_ids()))
         pg_sql = _bind_named_params(sql, "postgres")
+        compact_sql = " ".join(pg_sql.split())
+        logger.info("Firing PostgreSQL query | desk_ids=[%s] | params=%s | sql=%s", desk_str, params or {}, compact_sql)
         with psycopg.connect(conninfo, **kwargs) as conn:
             conn.read_only = True
             with conn:
@@ -120,12 +128,19 @@ def run_query(
                     cur.execute(pg_sql, params or {})
                     rows = cur.fetchmany(MAX_DATAFRAME_ROWS) if cur.description else []
                     cols = [desc.name for desc in cur.description] if cur.description else []
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        logger.info("PostgreSQL query completed | rows=%d | duration_ms=%.1f", len(rows), elapsed_ms)
         return pd.DataFrame(rows, columns=cols)
 
     from local_dev.seed import run_duckdb_query
 
     duck_sql = _bind_named_params(sql, "duckdb")
-    return run_duckdb_query(duck_sql, params)
+    compact_sql = " ".join(duck_sql.split())
+    logger.info("Firing DuckDB query | desk_ids=%s | params=%s | sql=%s", desk_ids, params or {}, compact_sql)
+    df = run_duckdb_query(duck_sql, params)
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    logger.info("DuckDB query completed | rows=%d | duration_ms=%.1f", len(df), elapsed_ms)
+    return df
 
 
 def _infer_column_type(series: pd.Series) -> str:

@@ -2,6 +2,7 @@
 backend/.venv/
 backend/data/
 backend/local_dev/data/
+backend/logs/
 backend/.env
 backend/__pycache__/
 backend/**/__pycache__/
