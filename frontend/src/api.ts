@@ -8,6 +8,12 @@ import type {
   UserSession,
 } from "./types";
 
+const REPORT_CACHE = new Map<string, DataFrameResponse>();
+
+export function clearClientCache(): void {
+  REPORT_CACHE.clear();
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: "include",
@@ -32,6 +38,7 @@ export function login(username: string, password: string): Promise<{ user: UserS
 }
 
 export function logout(): Promise<{ status: string }> {
+  clearClientCache();
   return requestJson<{ status: string }>("/api/auth/logout", { method: "POST" });
 }
 
@@ -47,20 +54,25 @@ export function fetchOverview(): Promise<OverviewResponse> {
   return requestJson<OverviewResponse>("/api/overview");
 }
 
-export function fetchTeacherReport(payload: {
+export async function fetchTeacherReport(payload: {
   teacher_codes: string[];
   employment_type: string;
   desk_id: number | null;
   date_from: string | null;
   date_to: string | null;
 }): Promise<DataFrameResponse> {
-  return requestJson<DataFrameResponse>("/api/reports/teachers", {
+  const key = `teachers:${JSON.stringify(payload)}`;
+  const cached = REPORT_CACHE.get(key);
+  if (cached) return cached;
+  const res = await requestJson<DataFrameResponse>("/api/reports/teachers", {
     method: "POST",
     body: JSON.stringify(payload),
   });
+  REPORT_CACHE.set(key, res);
+  return res;
 }
 
-export function fetchCoursesReport(filters: {
+export async function fetchCoursesReport(filters: {
   apex_name?: string;
   district?: string;
   desk_id?: string;
@@ -75,7 +87,12 @@ export function fetchCoursesReport(filters: {
     if (v && v.trim()) params.set(k, v.trim());
   });
   const qs = params.toString();
-  return requestJson<DataFrameResponse>(`/api/reports/courses${qs ? `?${qs}` : ""}`);
+  const key = `courses:${qs}`;
+  const cached = REPORT_CACHE.get(key);
+  if (cached) return cached;
+  const res = await requestJson<DataFrameResponse>(`/api/reports/courses${qs ? `?${qs}` : ""}`);
+  REPORT_CACHE.set(key, res);
+  return res;
 }
 
 export function searchParticipants(q: string): Promise<{ participants: ParticipantSummary[] }> {

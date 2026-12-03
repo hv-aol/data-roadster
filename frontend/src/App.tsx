@@ -204,15 +204,21 @@ export function App() {
             </div>
           )}
 
-          {activeTab === "overview" && (
+          <div className={activeTab === "overview" ? "block" : "hidden"}>
             <OverviewView overview={overview} loading={loading} onNavigate={setActiveTab} />
-          )}
-          {activeTab === "teachers" && <TeacherPerformanceView meta={meta} />}
-          {activeTab === "courses" && <CourseExplorerView meta={meta} />}
-          {activeTab === "participants" && <ParticipantJourneyView meta={meta} />}
-          {activeTab === "nlp" && (
+          </div>
+          <div className={activeTab === "teachers" ? "block" : "hidden"}>
+            <TeacherPerformanceView meta={meta} />
+          </div>
+          <div className={activeTab === "courses" ? "block" : "hidden"}>
+            <CourseExplorerView meta={meta} />
+          </div>
+          <div className={activeTab === "participants" ? "block" : "hidden"}>
+            <ParticipantJourneyView meta={meta} />
+          </div>
+          <div className={activeTab === "nlp" ? "block" : "hidden"}>
             <NlpQueryView llmConfig={llmConfig} onUpdateLlmConfig={setLlmConfig} />
-          )}
+          </div>
         </div>
       </main>
     </div>
