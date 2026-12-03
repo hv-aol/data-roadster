@@ -1,0 +1,128 @@
+import type {
+  DataFrameResponse,
+  MetaResponse,
+  NLPQueryResponse,
+  OverviewResponse,
+  ParticipantJourneyResponse,
+  ParticipantSummary,
+  UserSession,
+} from "./types";
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers as Record<string, string> | undefined),
+    },
+    ...init,
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.detail || `Request failed (${res.status})`);
+  }
+  return res.json() as Promise<T>;
+}
+
+export function login(username: string, password: string): Promise<{ user: UserSession; token: string }> {
+  return requestJson<{ user: UserSession; token: string }>("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ username, password }),
+  });
+}
+
+export function logout(): Promise<{ status: string }> {
+  return requestJson<{ status: string }>("/api/auth/logout", { method: "POST" });
+}
+
+export function fetchMe(): Promise<UserSession> {
+  return requestJson<UserSession>("/api/auth/me");
+}
+
+export function fetchMeta(): Promise<MetaResponse> {
+  return requestJson<MetaResponse>("/api/meta");
+}
+
+export function fetchOverview(): Promise<OverviewResponse> {
+  return requestJson<OverviewResponse>("/api/overview");
+}
+
+export function fetchTeacherReport(payload: {
+  teacher_codes: string[];
+  employment_type: string;
+  desk_id: number | null;
+  date_from: string | null;
+  date_to: string | null;
+}): Promise<DataFrameResponse> {
+  return requestJson<DataFrameResponse>("/api/reports/teachers", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchCoursesReport(filters: {
+  apex_name?: string;
+  district?: string;
+  desk_id?: string;
+  course_type?: string;
+  status?: string;
+  date_from?: string;
+  date_to?: string;
+  search?: string;
+}): Promise<DataFrameResponse> {
+  const params = new URLSearchParams();
+  Object.entries(filters).forEach(([k, v]) => {
+    if (v && v.trim()) params.set(k, v.trim());
+  });
+  const qs = params.toString();
+  return requestJson<DataFrameResponse>(`/api/reports/courses${qs ? `?${qs}` : ""}`);
+}
+
+export function searchParticipants(q: string): Promise<{ participants: ParticipantSummary[] }> {
+  const params = new URLSearchParams();
+  if (q.trim()) params.set("q", q.trim());
+  return requestJson<{ participants: ParticipantSummary[] }>(
+    `/api/reports/participants/search?${params.toString()}`
+  );
+}
+
+export function fetchParticipantJourney(idOrEmail: string): Promise<ParticipantJourneyResponse> {
+  return requestJson<ParticipantJourneyResponse>(
+    `/api/reports/participants/${encodeURIComponent(idOrEmail)}/journey`
+  );
+}
+
+export function runNlpQuery(payload: {
+  question: string;
+  llm_endpoint?: string | null;
+  llm_api_key?: string | null;
+  llm_model?: string | null;
+}): Promise<NLPQueryResponse> {
+  return requestJson<NLPQueryResponse>("/api/nlp/query", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function downloadFullCsv(
+  sqlQuery: string,
+  sqlParams?: Record<string, unknown> | null
+): Promise<void> {
+  const res = await fetch("/api/export/csv", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sql_query: sqlQuery, sql_params: sqlParams ?? null }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.detail || `CSV export failed (${res.status})`);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "dataframe-export.csv";
+  a.click();
+  URL.revokeObjectURL(url);
+}

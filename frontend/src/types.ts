@@ -1,0 +1,107 @@
+export type ChartType = "bar" | "line" | "area" | "pie" | "scatter";
+
+export interface ChartSuggestion {
+  chart_type: ChartType;
+  x_key: string;
+  y_keys: string[];
+  group_by?: string | null;
+  title: string;
+}
+
+export type ColumnKind = "number" | "date" | "string" | "boolean";
+
+export interface DataFrameResponse {
+  columns: string[];
+  column_types: Record<string, ColumnKind>;
+  rows: Record<string, string | number | boolean | null>[];
+  row_count: number;
+  total_row_count?: number;
+  truncated?: boolean;
+  sql_query?: string | null;
+  sql_params?: Record<string, unknown> | null;
+  suggested_chart?: ChartSuggestion | null;
+  summary?: Record<string, string | number | null> | null;
+}
+
+export interface NLPQueryResponse extends DataFrameResponse {
+  answer: string;
+  mode: "external_llm" | "builtin_nlp" | "semantic_cache";
+  intent: string;
+  confidence_score?: number | null;
+  cache_hit?: boolean;
+  retries_used?: number;
+}
+
+export interface UserSession {
+  user_name: string;
+  desk_ids: number[];
+}
+
+export interface DeskMeta {
+  desk_id: number;
+  desk_name: string;
+}
+
+export interface TeacherMeta {
+  teacher_code: string;
+  teacher_name: string;
+  employment_type: string;
+}
+
+export interface ParticipantSummary {
+  global_contact_id: string;
+  participant_name: string;
+  participant_email: string;
+  participant_district?: string;
+  participant_state?: string;
+  participant_age?: number | null;
+  participant_gender?: string | null;
+  participant_occupation?: string | null;
+  total_courses?: number;
+  first_course_date?: string | null;
+  latest_course_date?: string | null;
+}
+
+export interface MetaResponse {
+  backend_mode: "postgres" | "duckdb";
+  read_only: boolean;
+  user: UserSession;
+  active_desk_ids: number[];
+  desks: DeskMeta[];
+  apex_names: string[];
+  districts: string[];
+  course_types: string[];
+  statuses: string[];
+  employment_types: string[];
+  teachers: TeacherMeta[];
+  sample_participants: ParticipantSummary[];
+  schema: string;
+}
+
+export interface OverviewResponse {
+  kpis: {
+    total_events: number;
+    ongoing_events: number;
+    upcoming_events: number;
+    total_teachers: number;
+    part_time_or_volunteer_teachers: number;
+    full_time_teachers: number;
+    total_registrations: number;
+    total_new_participants: number;
+    total_repeat_participants: number;
+  };
+  desk_breakdown: DataFrameResponse;
+  monthly_trend: DataFrameResponse;
+  apex_distribution: DataFrameResponse;
+}
+
+export interface ParticipantJourneyResponse {
+  profile: ParticipantSummary;
+  journey: DataFrameResponse;
+}
+
+export interface LlmConfig {
+  endpoint: string;
+  apiKey: string;
+  model: string;
+}

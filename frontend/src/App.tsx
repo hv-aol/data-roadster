@@ -1,0 +1,222 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  Activity,
+  BarChart2,
+  BookOpen,
+  Database,
+  GraduationCap,
+  LogOut,
+  ShieldCheck,
+  Sparkles,
+  Users,
+} from "lucide-react";
+import { fetchMe, fetchMeta, fetchOverview, logout } from "./api";
+import { CourseExplorerView } from "./components/CourseExplorerView";
+import { LoginView } from "./components/LoginView";
+import { NlpQueryView } from "./components/NlpQueryView";
+import { OverviewView } from "./components/OverviewView";
+import { ParticipantJourneyView } from "./components/ParticipantJourneyView";
+import { TeacherPerformanceView } from "./components/TeacherPerformanceView";
+import type { LlmConfig, MetaResponse, OverviewResponse, UserSession } from "./types";
+
+type TabId = "overview" | "teachers" | "courses" | "participants" | "nlp";
+
+const NAV_ITEMS: { id: TabId; label: string; subtitle: string; icon: typeof BarChart2 }[] = [
+  { id: "overview", label: "Overview", subtitle: "Organization KPIs", icon: BarChart2 },
+  { id: "teachers", label: "Teacher Performance", subtitle: "Codes & Attendance", icon: GraduationCap },
+  { id: "courses", label: "Event Explorer", subtitle: "Apex, District & Desk", icon: BookOpen },
+  { id: "participants", label: "Participant Journey", subtitle: "Course History", icon: Users },
+  { id: "nlp", label: "Ad-Hoc AI & Graphs", subtitle: "LangChain4j + Charts", icon: Sparkles },
+];
+
+export function App() {
+  const [user, setUser] = useState<UserSession | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [activeTab, setActiveTab] = useState<TabId>("overview");
+  const [meta, setMeta] = useState<MetaResponse | null>(null);
+  const [overview, setOverview] = useState<OverviewResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [llmConfig, setLlmConfig] = useState<LlmConfig>({
+    endpoint: "",
+    apiKey: "",
+    model: "",
+  });
+
+  const loadPortalData = useCallback(async () => {
+    setLoading(true);
+    setApiError(null);
+    try {
+      const [metaRes, overviewRes] = await Promise.all([fetchMeta(), fetchOverview()]);
+      setMeta(metaRes);
+      setOverview(overviewRes);
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : "Unable to connect to analytics API.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function checkSession() {
+      try {
+        const me = await fetchMe();
+        if (!cancelled) {
+          setUser(me);
+          void loadPortalData();
+        }
+      } catch {
+        if (!cancelled) setUser(null);
+      } finally {
+        if (!cancelled) setAuthChecked(true);
+      }
+    }
+    void checkSession();
+    return () => {
+      cancelled = true;
+    };
+  }, [loadPortalData]);
+
+  const handleLogout = async () => {
+    await logout().catch(() => undefined);
+    setUser(null);
+    setMeta(null);
+    setOverview(null);
+  };
+
+  if (!authChecked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-xs text-slate-500">
+        Checking session...
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <LoginView
+        onSuccess={(loggedInUser) => {
+          setUser(loggedInUser);
+          void loadPortalData();
+        }}
+      />
+    );
+  }
+
+  const currentNav = NAV_ITEMS.find((n) => n.id === activeTab)!;
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 lg:flex">
+      <aside className="border-b border-slate-200 bg-white lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-64 lg:shrink-0 lg:flex-col lg:border-b-0 lg:border-r">
+        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-xs">
+              <Activity className="h-4 w-4" />
+            </div>
+            <div>
+              <h1 className="text-sm font-bold tracking-tight text-slate-900">Date Roadster</h1>
+              <p className="text-[11px] text-slate-400">Analytics Portal</p>
+            </div>
+          </div>
+        </div>
+
+        <nav className="flex gap-1 overflow-x-auto p-3 lg:flex-1 lg:flex-col lg:gap-1">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`flex shrink-0 items-center gap-3 rounded-lg px-3 py-2.5 text-left transition ${
+                  active
+                    ? "bg-indigo-50 text-indigo-700"
+                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                }`}
+              >
+                <Icon className={`h-4 w-4 shrink-0 ${active ? "text-indigo-600" : "text-slate-400"}`} />
+                <div>
+                  <p className="text-xs font-semibold leading-none">{item.label}</p>
+                  <p className="mt-1 hidden text-[10px] text-slate-400 lg:block">{item.subtitle}</p>
+                </div>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="hidden space-y-3 border-t border-slate-100 p-4 lg:block">
+          <div className="rounded-lg bg-slate-50 p-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
+                <ShieldCheck className="h-3.5 w-3.5 text-indigo-600" />
+                {user.user_name}
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                title="Sign out"
+                className="rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Assigned Desk IDs: <span className="font-semibold text-slate-700">{user.desk_ids.join(", ")}</span>
+            </p>
+          </div>
+
+          <div className="rounded-lg bg-slate-50 p-3">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
+              <Database className="h-3.5 w-3.5 text-emerald-600" />
+              {meta?.backend_mode === "postgres" ? "PostgreSQL (Read-Only)" : "Local DuckDB (Read-Only)"}
+            </div>
+            <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+              {meta
+                ? `${meta.desks.length} Desks · ${meta.apex_names.length} Apexes · ${meta.teachers.length} Teachers`
+                : "Connecting to database..."}
+            </p>
+          </div>
+        </div>
+      </aside>
+
+      <main className="min-w-0 flex-1">
+        <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/90 px-6 py-4 backdrop-blur-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">{currentNav.label}</h2>
+              <p className="text-xs text-slate-500">
+                Read-only analytics across `v_llm_secure_*` views & LangChain4j SQL gateway
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-200">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              {meta?.backend_mode === "postgres" ? "PostgreSQL Read-Only" : "DuckDB Read-Only"}
+            </span>
+          </div>
+        </header>
+
+        <div className="mx-auto max-w-7xl p-6">
+          {apiError && (
+            <div className="mb-5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">
+              {apiError}
+            </div>
+          )}
+
+          {activeTab === "overview" && (
+            <OverviewView overview={overview} loading={loading} onNavigate={setActiveTab} />
+          )}
+          {activeTab === "teachers" && <TeacherPerformanceView meta={meta} />}
+          {activeTab === "courses" && <CourseExplorerView meta={meta} />}
+          {activeTab === "participants" && <ParticipantJourneyView meta={meta} />}
+          {activeTab === "nlp" && (
+            <NlpQueryView llmConfig={llmConfig} onUpdateLlmConfig={setLlmConfig} />
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}
+
+export default App;

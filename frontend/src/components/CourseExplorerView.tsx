@@ -1,0 +1,261 @@
+import { useEffect, useState } from "react";
+import { Filter, MapPin, RotateCcw } from "lucide-react";
+import { fetchCoursesReport } from "../api";
+import type { DataFrameResponse, MetaResponse } from "../types";
+import { DataTable } from "./DataTable";
+import { GraphStudio } from "./GraphStudio";
+
+interface CourseExplorerViewProps {
+  meta: MetaResponse | null;
+}
+
+export function CourseExplorerView({ meta }: CourseExplorerViewProps) {
+  const [apexName, setApexName] = useState("");
+  const [district, setDistrict] = useState("");
+  const [deskId, setDeskId] = useState("");
+  const [courseType, setCourseType] = useState("");
+  const [status, setStatus] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [search, setSearch] = useState("");
+  const [data, setData] = useState<DataFrameResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadCourses = async (overrides?: Partial<Record<string, string>>) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetchCoursesReport({
+        apex_name: overrides?.apexName ?? apexName,
+        district: overrides?.district ?? district,
+        desk_id: overrides?.deskId ?? deskId,
+        course_type: overrides?.courseType ?? courseType,
+        status: overrides?.status ?? status,
+        date_from: overrides?.dateFrom ?? dateFrom,
+        date_to: overrides?.dateTo ?? dateTo,
+        search: overrides?.search ?? search,
+      });
+      setData(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load events.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadCourses();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const resetFilters = () => {
+    setApexName("");
+    setDistrict("");
+    setDeskId("");
+    setCourseType("");
+    setStatus("");
+    setDateFrom("");
+    setDateTo("");
+    setSearch("");
+    void loadCourses({
+      apexName: "",
+      district: "",
+      deskId: "",
+      courseType: "",
+      status: "",
+      dateFrom: "",
+      dateTo: "",
+      search: "",
+    });
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <MapPin className="h-4 w-4 text-indigo-600" />
+            <h2 className="text-sm font-semibold text-slate-900">
+              Event & Course Explorer (`v_llm_secure_event_summary`)
+            </h2>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Reset
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadCourses()}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-60"
+            >
+              <Filter className="h-3.5 w-3.5" />
+              {loading ? "Filtering..." : "Apply Filters"}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-600">Apex Name</label>
+            <select
+              value={apexName}
+              onChange={(e) => setApexName(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+            >
+              <option value="">All Apexes</option>
+              {meta?.apex_names.map((sa) => (
+                <option key={sa} value={sa}>
+                  {sa}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-600">Event District</label>
+            <select
+              value={district}
+              onChange={(e) => setDistrict(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+            >
+              <option value="">All Districts</option>
+              {meta?.districts.map((dist) => (
+                <option key={dist} value={dist}>
+                  {dist}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-600">Desk</label>
+            <select
+              value={deskId}
+              onChange={(e) => setDeskId(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+            >
+              <option value="">All Desks</option>
+              {meta?.desks.map((d) => (
+                <option key={d.desk_id} value={String(d.desk_id)}>
+                  {d.desk_name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-600">Course Type</label>
+            <select
+              value={courseType}
+              onChange={(e) => setCourseType(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+            >
+              <option value="">All Course Types</option>
+              {meta?.course_types.map((ct) => (
+                <option key={ct} value={ct}>
+                  {ct}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-600">Event Status</label>
+            <select
+              value={status}
+              onChange={(e) => setStatus(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+            >
+              <option value="">All Statuses</option>
+              {meta?.statuses.map((st) => (
+                <option key={st} value={st}>
+                  {st}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-600">Start Date From</label>
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-600">End Date To</label>
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-600">Search Event / Program ID</label>
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="e.g. Teens or PRG-2026"
+              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+            />
+          </div>
+        </div>
+      </div>
+
+      {error && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">
+          {error}
+        </div>
+      )}
+
+      {data && (
+        <>
+          {data.summary && (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+                <p className="text-[11px] font-medium text-slate-500">Events Matched</p>
+                <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
+                  {data.summary.total_events}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+                <p className="text-[11px] font-medium text-slate-500">Total Registrations</p>
+                <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
+                  {data.summary.total_registrations}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+                <p className="text-[11px] font-medium text-slate-500">New Participants</p>
+                <p className="mt-1 text-xl font-bold text-emerald-700 tabular-nums">
+                  {data.summary.new_participants}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+                <p className="text-[11px] font-medium text-slate-500">Repeat Participants</p>
+                <p className="mt-1 text-xl font-bold text-indigo-700 tabular-nums">
+                  {data.summary.repeat_participants}
+                </p>
+              </div>
+            </div>
+          )}
+
+          <GraphStudio data={data} height={330} />
+          <DataTable data={data} title="Events Summary Dataframe" />
+        </>
+      )}
+    </div>
+  );
+}
