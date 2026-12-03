@@ -32,10 +32,17 @@ class DataFrameResponse(BaseModel):
 
 class TeacherReportRequest(BaseModel):
     teacher_codes: list[str] = Field(default_factory=list)
+    course_type_ids: list[str] = Field(default_factory=list)
     employment_type: str = "all"
     desk_id: int | None = None
     date_from: date | None = None
     date_to: date | None = None
+
+
+class TeacherReportResponse(BaseModel):
+    summary_by_course_type: DataFrameResponse
+    events: DataFrameResponse
+    summary: dict[str, Any]
 
 
 class NLPQueryRequest(BaseModel):

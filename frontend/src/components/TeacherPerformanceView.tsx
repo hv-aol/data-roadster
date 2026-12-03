@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Play, RotateCcw, Users } from "lucide-react";
 import { fetchTeacherReport } from "../api";
-import type { DataFrameResponse, MetaResponse } from "../types";
+import type { MetaResponse, TeacherReportResponse } from "../types";
+import { CourseMultiSelect } from "./CourseMultiSelect";
 import { DataTable } from "./DataTable";
 import { GraphStudio } from "./GraphStudio";
 
@@ -20,29 +21,38 @@ function getDefaultDates() {
 export function TeacherPerformanceView({ meta }: TeacherPerformanceViewProps) {
   const defaults = getDefaultDates();
   const [codesInput, setCodesInput] = useState("");
+  const [selectedCourseIds, setSelectedCourseIds] = useState<string[]>([]);
   const [employmentType, setEmploymentType] = useState("all");
   const [deskId, setDeskId] = useState("");
   const [dateFrom, setDateFrom] = useState(defaults.from);
   const [dateTo, setDateTo] = useState(defaults.to);
-  const [data, setData] = useState<DataFrameResponse | null>(null);
+  const [data, setData] = useState<TeacherReportResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const runReport = async (overrideCodes?: string) => {
+  const runReport = async (overrides?: {
+    codes?: string;
+    courseIds?: string[];
+    emp?: string;
+    desk?: string;
+    from?: string;
+    to?: string;
+  }) => {
     setLoading(true);
     setError(null);
     try {
-      const raw = overrideCodes ?? codesInput;
+      const raw = overrides?.codes ?? codesInput;
       const teacher_codes = raw
         .split(/[\s,;]+/)
         .map((s) => s.trim())
         .filter(Boolean);
       const res = await fetchTeacherReport({
         teacher_codes,
-        employment_type: employmentType,
-        desk_id: deskId ? Number(deskId) : null,
-        date_from: dateFrom || null,
-        date_to: dateTo || null,
+        course_type_ids: overrides?.courseIds ?? selectedCourseIds,
+        employment_type: overrides?.emp ?? employmentType,
+        desk_id: (overrides?.desk ?? deskId) ? Number(overrides?.desk ?? deskId) : null,
+        date_from: (overrides?.from ?? dateFrom) || null,
+        date_to: (overrides?.to ?? dateTo) || null,
       });
       setData(res);
     } catch (err) {
@@ -74,9 +84,7 @@ export function TeacherPerformanceView({ meta }: TeacherPerformanceViewProps) {
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Users className="h-4 w-4 text-indigo-600" />
-            <h2 className="text-sm font-semibold text-slate-900">
-              Teacher Performance
-            </h2>
+            <h2 className="text-sm font-semibold text-slate-900">Teacher Performance</h2>
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -84,16 +92,24 @@ export function TeacherPerformanceView({ meta }: TeacherPerformanceViewProps) {
               onClick={() => {
                 const d = getDefaultDates();
                 setCodesInput("");
+                setSelectedCourseIds([]);
                 setEmploymentType("all");
                 setDeskId("");
                 setDateFrom(d.from);
                 setDateTo(d.to);
-                void runReport("");
+                void runReport({
+                  codes: "",
+                  courseIds: [],
+                  emp: "all",
+                  desk: "",
+                  from: d.from,
+                  to: d.to,
+                });
               }}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              Show All Teachers
+              Reset
             </button>
             <button
               type="button"
@@ -107,7 +123,7 @@ export function TeacherPerformanceView({ meta }: TeacherPerformanceViewProps) {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-5">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-6">
           <div className="md:col-span-2">
             <label className="mb-1 block text-xs font-medium text-slate-600">
               Teacher Codes (comma or space separated; blank = all)
@@ -118,6 +134,14 @@ export function TeacherPerformanceView({ meta }: TeacherPerformanceViewProps) {
               onChange={(e) => setCodesInput(e.target.value)}
               placeholder="Enter teacher codes (comma or space separated)"
               className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <CourseMultiSelect
+              courses={meta?.courses ?? []}
+              selectedIds={selectedCourseIds}
+              onChange={setSelectedCourseIds}
             />
           </div>
 
@@ -210,37 +234,40 @@ export function TeacherPerformanceView({ meta }: TeacherPerformanceViewProps) {
 
       {data && (
         <>
-          {data.summary && (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-                <p className="text-[11px] font-medium text-slate-500">Teachers Matched</p>
-                <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
-                  {data.summary.teachers_matched}
-                </p>
-              </div>
-              <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-                <p className="text-[11px] font-medium text-slate-500">Courses Taught</p>
-                <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
-                  {data.summary.total_courses_taught}
-                </p>
-              </div>
-              <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-                <p className="text-[11px] font-medium text-slate-500">Participants Attended</p>
-                <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
-                  {data.summary.total_participants_attended}
-                </p>
-              </div>
-              <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-                <p className="text-[11px] font-medium text-slate-500">Avg / Course</p>
-                <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
-                  {data.summary.avg_per_course ?? "—"}
-                </p>
-              </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+              <p className="text-[11px] font-medium text-slate-500">Teachers Matched</p>
+              <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
+                {data.summary.teachers_matched}
+              </p>
             </div>
-          )}
+            <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+              <p className="text-[11px] font-medium text-slate-500">Courses Taught</p>
+              <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
+                {data.summary.total_courses_taught}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+              <p className="text-[11px] font-medium text-slate-500">Participants Attended</p>
+              <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
+                {data.summary.total_participants_attended}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+              <p className="text-[11px] font-medium text-slate-500">Avg / Course</p>
+              <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
+                {data.summary.avg_per_course ?? "—"}
+              </p>
+            </div>
+          </div>
 
-          <GraphStudio data={data} height={330} />
-          <DataTable data={data} title="Teacher Performance Dataframe" />
+          <GraphStudio data={data.summary_by_course_type} height={320} />
+          <DataTable
+            data={data.summary_by_course_type}
+            title="Summary by Course Type ID"
+            maxHeightClass="max-h-[320px]"
+          />
+          <DataTable data={data.events} title="Individual Course Events" />
         </>
       )}
     </div>

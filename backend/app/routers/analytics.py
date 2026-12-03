@@ -16,6 +16,7 @@ from ..db import (
     run_query,
     stream_query_csv,
 )
+from ..mysql_db import is_staging_mysql_configured, read_apex, read_courses
 from ..nlp import execute_nlp_query, validate_read_only_sql
 from ..schemas import (
     ChartSuggestion,
@@ -24,11 +25,12 @@ from ..schemas import (
     NLPQueryRequest,
     NLPQueryResponse,
     TeacherReportRequest,
+    TeacherReportResponse,
 )
 
 router = APIRouter(prefix="/api", tags=["analytics"])
 
-_META_CACHE: dict[tuple[str, tuple[int, ...]], tuple[float, dict[str, Any]]] = {}
+_META_CACHE: dict[tuple[str, bool, tuple[int, ...]], tuple[float, dict[str, Any]]] = {}
 _META_TTL_SECONDS = 600.0
 
 
@@ -41,7 +43,8 @@ def _desk_filter_sql(desk_ids: list[int]) -> tuple[str, dict[str, Any]]:
 @router.get("/meta")
 def get_metadata(user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, Any]:
     desk_ids = user.desk_ids
-    cache_key = (get_backend_mode(), tuple(sorted(desk_ids)))
+    staging_enabled = is_staging_mysql_configured()
+    cache_key = (get_backend_mode(), staging_enabled, tuple(sorted(desk_ids)))
     now = time.monotonic()
     cached = _META_CACHE.get(cache_key)
     if cached and (now - cached[0]) < _META_TTL_SECONDS:
@@ -56,9 +59,7 @@ def get_metadata(user: AuthenticatedUser = Depends(get_current_user)) -> dict[st
         SELECT DISTINCT
             desk_id,
             COALESCE(desk_name, 'Desk ' || desk_id::text) AS desk_name,
-            apex_name,
             event_district,
-            COALESCE(course_name, course_label, course_type_code) AS course_type,
             event_status
         FROM v_llm_secure_event_summary
         """,
@@ -66,24 +67,22 @@ def get_metadata(user: AuthenticatedUser = Depends(get_current_user)) -> dict[st
     )
 
     desks_map: dict[int, str] = {}
-    apex_set: set[str] = set()
     district_set: set[str] = set()
-    type_set: set[str] = set()
     status_set: set[str] = set()
 
     for row in events_meta_df.to_dict(orient="records"):
         if row.get("desk_id") is not None:
             desks_map[int(row["desk_id"])] = str(row["desk_name"])
-        if row.get("apex_name"):
-            apex_set.add(str(row["apex_name"]))
         if row.get("event_district"):
             district_set.add(str(row["event_district"]))
-        if row.get("course_type"):
-            type_set.add(str(row["course_type"]))
         if row.get("event_status"):
             status_set.add(str(row["event_status"]))
 
     desks = [{"desk_id": did, "desk_name": dname} for did, dname in sorted(desks_map.items())]
+
+    # Master courses (scoped by desk_id) and apexes from MySQL Staging DB (or DuckDB fallback)
+    courses = read_courses(desk_ids)
+    apex_names = read_apex(desk_ids)
 
     teachers_df = run_query(
         """
@@ -102,13 +101,14 @@ def get_metadata(user: AuthenticatedUser = Depends(get_current_user)) -> dict[st
 
     payload = {
         "backend_mode": get_backend_mode(),
+        "staging_mysql": staging_enabled,
         "read_only": True,
         "user": {"user_name": user.user_name, "desk_ids": desk_ids},
         "active_desk_ids": desk_ids,
         "desks": desks,
-        "apex_names": sorted(apex_set),
+        "apex_names": apex_names,
         "districts": sorted(district_set),
-        "course_types": sorted(type_set),
+        "courses": courses,
         "statuses": sorted(status_set),
         "employment_types": ["FullTime", "PartTime"],
         "teachers": teachers_df.to_dict(orient="records"),
@@ -160,11 +160,11 @@ def get_overview(user: AuthenticatedUser = Depends(get_current_user)) -> dict[st
     }
 
 
-@router.post("/reports/teachers", response_model=DataFrameResponse)
+@router.post("/reports/teachers", response_model=TeacherReportResponse)
 def get_teacher_performance(
     req: TeacherReportRequest,
     user: AuthenticatedUser = Depends(get_current_user),
-) -> DataFrameResponse:
+) -> TeacherReportResponse:
     desk_ids = user.desk_ids
     where_clauses: list[str] = ["1=1"]
     params: dict[str, Any] = {}
@@ -176,49 +176,79 @@ def get_teacher_performance(
             key = f"tcode_{idx}"
             placeholders.append(f":{key}")
             params[key] = code
-        where_clauses.append(f"UPPER(teacher_code) IN ({', '.join(placeholders)})")
+        where_clauses.append(f"UPPER(v.teacher_code) IN ({', '.join(placeholders)})")
+
+    # Always filter by course_type_id (never name or label)
+    cleaned_cids = [str(cid).strip() for cid in req.course_type_ids if str(cid).strip()]
+    if cleaned_cids:
+        cid_placeholders: list[str] = []
+        for idx, cid in enumerate(cleaned_cids):
+            key = f"cid_{idx}"
+            cid_placeholders.append(f":{key}")
+            params[key] = cid
+        where_clauses.append(f"v.course_type::text IN ({', '.join(cid_placeholders)})")
 
     if req.employment_type and req.employment_type.lower() != "all":
         where_clauses.append(
-            "REPLACE(LOWER(COALESCE(employment_type, '')), ' ', '') = REPLACE(LOWER(:employment_type), ' ', '')"
+            "REPLACE(LOWER(COALESCE(v.employment_type, '')), ' ', '') = REPLACE(LOWER(:employment_type), ' ', '')"
         )
         params["employment_type"] = req.employment_type
 
     if req.desk_id is not None:
-        where_clauses.append("desk_id = :desk_id")
+        where_clauses.append("v.desk_id = :desk_id")
         params["desk_id"] = req.desk_id
 
     if req.date_from:
-        where_clauses.append("event_start_date >= :date_from")
+        where_clauses.append("v.event_start_date >= :date_from")
         params["date_from"] = req.date_from
 
     if req.date_to:
-        where_clauses.append("event_start_date <= :date_to")
+        where_clauses.append("v.event_start_date <= :date_to")
         params["date_to"] = req.date_to
 
-    template = load_query_file("teacher_performance.sql")
-    sql = template.replace("{{WHERE_CLAUSE}}", " AND ".join(where_clauses))
-    df = run_query(sql, params, desk_ids=desk_ids)
+    where_sql = " AND ".join(where_clauses)
+    summary_sql = load_query_file("teacher_performance_summary.sql").replace("{{WHERE_CLAUSE}}", where_sql)
+    events_sql = load_query_file("teacher_performance_events.sql").replace("{{WHERE_CLAUSE}}", where_sql)
 
-    summary = {
-        "teachers_matched": int(len(df)),
-        "total_courses_taught": int(df["courses_taught"].sum()) if not df.empty else 0,
-        "total_participants_attended": int(df["total_participants_attended"].sum()) if not df.empty else 0,
-        "avg_per_course": round(float(df["avg_participants_per_course"].dropna().mean()), 1)
-        if not df.empty and not df["avg_participants_per_course"].dropna().empty
-        else 0.0,
-    }
-    return dataframe_to_response(
-        df,
-        sql_query=sql,
+    summary_df = run_query(summary_sql, params, desk_ids=desk_ids)
+    events_df = run_query(events_sql, params, desk_ids=desk_ids)
+
+    total_courses = int(events_df["program_id"].nunique()) if not events_df.empty else 0
+    total_participants = int(events_df["participants_attended"].sum()) if not events_df.empty else 0
+    teachers_matched = int(events_df["teacher_code"].nunique()) if not events_df.empty else 0
+    avg_per_course = round(total_participants / total_courses, 1) if total_courses > 0 else 0.0
+
+    summary_resp = dataframe_to_response(
+        summary_df,
+        sql_query=summary_sql,
         sql_params=params,
         suggested_chart=ChartSuggestion(
             chart_type="bar",
-            x_key="teacher_name",
-            y_keys=["total_participants_attended", "courses_taught"],
-            title="Teacher Performance: Participants Attended & Courses Taught",
+            x_key="course_name",
+            y_keys=["total_participants", "courses_taught"],
+            title="Courses & Participants by Course Type",
         ),
-        summary=summary,
+    )
+    events_resp = dataframe_to_response(
+        events_df,
+        sql_query=events_sql,
+        sql_params=params,
+        suggested_chart=ChartSuggestion(
+            chart_type="bar",
+            x_key="course_event_name",
+            y_keys=["participants_attended"],
+            title="Participants by Individual Course Event",
+        ),
+    )
+    return TeacherReportResponse(
+        summary_by_course_type=summary_resp,
+        events=events_resp,
+        summary={
+            "teachers_matched": teachers_matched,
+            "total_courses_taught": total_courses,
+            "total_participants_attended": total_participants,
+            "avg_per_course": avg_per_course,
+        },
     )
 
 
@@ -227,7 +257,7 @@ def get_courses_report(
     apex_name: str | None = Query(default=None),
     district: str | None = Query(default=None),
     desk_id: int | None = Query(default=None),
-    course_type: str | None = Query(default=None),
+    course_type_ids: list[str] = Query(default=[]),
     status: str | None = Query(default=None),
     date_from: date | None = Query(default=None),
     date_to: date | None = Query(default=None),
@@ -247,9 +277,17 @@ def get_courses_report(
     if desk_id is not None:
         where_clauses.append("desk_id = :desk_id")
         params["desk_id"] = desk_id
-    if course_type:
-        where_clauses.append("COALESCE(course_name, course_label, course_type_code) = :course_type")
-        params["course_type"] = course_type
+
+    # Always filter by course_type_id (never name or label)
+    cleaned_cids = [str(cid).strip() for cid in course_type_ids if str(cid).strip()]
+    if cleaned_cids:
+        cid_placeholders: list[str] = []
+        for idx, cid in enumerate(cleaned_cids):
+            key = f"cid_{idx}"
+            cid_placeholders.append(f":{key}")
+            params[key] = cid
+        where_clauses.append(f"course_type_id::text IN ({', '.join(cid_placeholders)})")
+
     if status:
         where_clauses.append("LOWER(event_status) = LOWER(:status)")
         params["status"] = status

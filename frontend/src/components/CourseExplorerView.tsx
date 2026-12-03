@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Filter, MapPin, RotateCcw } from "lucide-react";
 import { fetchCoursesReport } from "../api";
 import type { DataFrameResponse, MetaResponse } from "../types";
+import { CourseMultiSelect } from "./CourseMultiSelect";
 import { DataTable } from "./DataTable";
 import { GraphStudio } from "./GraphStudio";
 
@@ -22,7 +23,7 @@ export function CourseExplorerView({ meta }: CourseExplorerViewProps) {
   const [apexName, setApexName] = useState("");
   const [district, setDistrict] = useState("");
   const [deskId, setDeskId] = useState("");
-  const [courseType, setCourseType] = useState("");
+  const [selectedCourseIds, setSelectedCourseIds] = useState<string[]>([]);
   const [status, setStatus] = useState("");
   const [dateFrom, setDateFrom] = useState(defaults.from);
   const [dateTo, setDateTo] = useState(defaults.to);
@@ -31,7 +32,16 @@ export function CourseExplorerView({ meta }: CourseExplorerViewProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const loadCourses = async (overrides?: Partial<Record<string, string>>) => {
+  const loadCourses = async (overrides?: {
+    apexName?: string;
+    district?: string;
+    deskId?: string;
+    courseIds?: string[];
+    status?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    search?: string;
+  }) => {
     setLoading(true);
     setError(null);
     try {
@@ -39,7 +49,7 @@ export function CourseExplorerView({ meta }: CourseExplorerViewProps) {
         apex_name: overrides?.apexName ?? apexName,
         district: overrides?.district ?? district,
         desk_id: overrides?.deskId ?? deskId,
-        course_type: overrides?.courseType ?? courseType,
+        course_type_ids: overrides?.courseIds ?? selectedCourseIds,
         status: overrides?.status ?? status,
         date_from: overrides?.dateFrom ?? dateFrom,
         date_to: overrides?.dateTo ?? dateTo,
@@ -63,7 +73,7 @@ export function CourseExplorerView({ meta }: CourseExplorerViewProps) {
     setApexName("");
     setDistrict("");
     setDeskId("");
-    setCourseType("");
+    setSelectedCourseIds([]);
     setStatus("");
     setDateFrom(d.from);
     setDateTo(d.to);
@@ -72,7 +82,7 @@ export function CourseExplorerView({ meta }: CourseExplorerViewProps) {
       apexName: "",
       district: "",
       deskId: "",
-      courseType: "",
+      courseIds: [],
       status: "",
       dateFrom: d.from,
       dateTo: d.to,
@@ -86,9 +96,7 @@ export function CourseExplorerView({ meta }: CourseExplorerViewProps) {
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <MapPin className="h-4 w-4 text-indigo-600" />
-            <h2 className="text-sm font-semibold text-slate-900">
-              Event & Course Explorer
-            </h2>
+            <h2 className="text-sm font-semibold text-slate-900">Event & Course Explorer</h2>
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -161,19 +169,12 @@ export function CourseExplorerView({ meta }: CourseExplorerViewProps) {
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600">Course Type</label>
-            <select
-              value={courseType}
-              onChange={(e) => setCourseType(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
-            >
-              <option value="">All Course Types</option>
-              {meta?.course_types.map((ct) => (
-                <option key={ct} value={ct}>
-                  {ct}
-                </option>
-              ))}
-            </select>
+            <CourseMultiSelect
+              courses={meta?.courses ?? []}
+              selectedIds={selectedCourseIds}
+              onChange={setSelectedCourseIds}
+              label="Courses (by ID)"
+            />
           </div>
 
           <div>

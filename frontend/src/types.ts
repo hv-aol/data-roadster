@@ -42,6 +42,19 @@ export interface DeskMeta {
   desk_name: string;
 }
 
+export interface CourseOption {
+  course_type_id: string;
+  course_name: string;
+  course_label: string;
+  desk_id: number;
+}
+
+export interface TeacherReportResponse {
+  summary_by_course_type: DataFrameResponse;
+  events: DataFrameResponse;
+  summary: Record<string, string | number | null>;
+}
+
 export interface TeacherMeta {
   teacher_code: string;
   teacher_name: string;
@@ -70,7 +83,7 @@ export interface MetaResponse {
   desks: DeskMeta[];
   apex_names: string[];
   districts: string[];
-  course_types: string[];
+  courses: CourseOption[];
   statuses: string[];
   employment_types: string[];
   teachers: TeacherMeta[];

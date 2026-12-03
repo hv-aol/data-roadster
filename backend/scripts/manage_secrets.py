@@ -79,6 +79,29 @@ def cmd_encrypt_db(env_file: Path) -> None:
     print(f"Encrypted password written to {env_file} as PGPASSWORD_ENC (plaintext PGPASSWORD removed).")
 
 
+def cmd_encrypt_staging(env_file: Path) -> None:
+    try:
+        master_key = get_master_key()
+    except RuntimeError:
+        default_store = "keychain" if sys.platform == "darwin" else "file"
+        print(f"No master key found. Initializing new master key in {default_store}...")
+        cmd_init_key(default_store)
+        master_key = get_master_key()
+
+    pw1 = getpass.getpass("Enter Staging MySQL password (hidden): ")
+    if not pw1:
+        print("Aborted: empty password.", file=sys.stderr)
+        sys.exit(1)
+    pw2 = getpass.getpass("Confirm Staging MySQL password: ")
+    if pw1 != pw2:
+        print("Aborted: passwords do not match.", file=sys.stderr)
+        sys.exit(1)
+
+    token = encrypt_secret(pw1, master_key=master_key)
+    _upsert_env_var(env_file, "STAGING_DB_USER_PWD", token)
+    print(f"Encrypted staging password written to {env_file} as STAGING_DB_USER_PWD.")
+
+
 def cmd_verify(env_file: Path) -> None:
     load_dotenv(env_file, override=True)
     import os
@@ -111,6 +134,14 @@ def main() -> None:
         help="Target .env file (default: backend/.env).",
     )
 
+    p_stg = sub.add_parser("encrypt-staging", help="Interactively encrypt Staging MySQL password into .env.")
+    p_stg.add_argument(
+        "--env-file",
+        type=Path,
+        default=BACKEND_DIR / ".env",
+        help="Target .env file (default: backend/.env).",
+    )
+
     p_ver = sub.add_parser("verify", help="Verify that PGPASSWORD_ENC in .env decrypts cleanly.")
     p_ver.add_argument(
         "--env-file",
@@ -124,6 +155,8 @@ def main() -> None:
         cmd_init_key(args.store)
     elif args.command == "encrypt-db":
         cmd_encrypt_db(args.env_file)
+    elif args.command == "encrypt-staging":
+        cmd_encrypt_staging(args.env_file)
     elif args.command == "verify":
         cmd_verify(args.env_file)
 

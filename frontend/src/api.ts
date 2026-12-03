@@ -5,10 +5,11 @@ import type {
   OverviewResponse,
   ParticipantJourneyResponse,
   ParticipantSummary,
+  TeacherReportResponse,
   UserSession,
 } from "./types";
 
-const REPORT_CACHE = new Map<string, DataFrameResponse>();
+const REPORT_CACHE = new Map<string, unknown>();
 
 export function clearClientCache(): void {
   REPORT_CACHE.clear();
@@ -56,15 +57,16 @@ export function fetchOverview(): Promise<OverviewResponse> {
 
 export async function fetchTeacherReport(payload: {
   teacher_codes: string[];
+  course_type_ids: string[];
   employment_type: string;
   desk_id: number | null;
   date_from: string | null;
   date_to: string | null;
-}): Promise<DataFrameResponse> {
+}): Promise<TeacherReportResponse> {
   const key = `teachers:${JSON.stringify(payload)}`;
-  const cached = REPORT_CACHE.get(key);
+  const cached = REPORT_CACHE.get(key) as TeacherReportResponse | undefined;
   if (cached) return cached;
-  const res = await requestJson<DataFrameResponse>("/api/reports/teachers", {
+  const res = await requestJson<TeacherReportResponse>("/api/reports/teachers", {
     method: "POST",
     body: JSON.stringify(payload),
   });
@@ -76,7 +78,7 @@ export async function fetchCoursesReport(filters: {
   apex_name?: string;
   district?: string;
   desk_id?: string;
-  course_type?: string;
+  course_type_ids?: string[];
   status?: string;
   date_from?: string;
   date_to?: string;
@@ -84,11 +86,17 @@ export async function fetchCoursesReport(filters: {
 }): Promise<DataFrameResponse> {
   const params = new URLSearchParams();
   Object.entries(filters).forEach(([k, v]) => {
-    if (v && v.trim()) params.set(k, v.trim());
+    if (Array.isArray(v)) {
+      v.forEach((item) => {
+        if (item.trim()) params.append(k, item.trim());
+      });
+    } else if (v && v.trim()) {
+      params.set(k, v.trim());
+    }
   });
   const qs = params.toString();
   const key = `courses:${qs}`;
-  const cached = REPORT_CACHE.get(key);
+  const cached = REPORT_CACHE.get(key) as DataFrameResponse | undefined;
   if (cached) return cached;
   const res = await requestJson<DataFrameResponse>(`/api/reports/courses${qs ? `?${qs}` : ""}`);
   REPORT_CACHE.set(key, res);

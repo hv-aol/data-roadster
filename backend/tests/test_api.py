@@ -67,24 +67,31 @@ def test_overview_kpis_and_dataframes():
 def test_teacher_performance_and_csv_export():
     with TestClient(app) as client:
         _login(client)
+        meta = client.get("/api/meta").json()
+        assert len(meta["courses"]) > 0
+        first_cid = meta["courses"][0]["course_type_id"]
+
         res = client.post(
             "/api/reports/teachers",
-            json={"teacher_codes": ["TCH-101", "tch-103"]},
+            json={"teacher_codes": ["TCH-101", "tch-103"], "course_type_ids": [first_cid]},
         )
         assert res.status_code == 200
         data = res.json()
-        assert data["row_count"] == 2
-        assert data["total_row_count"] == 2
-        codes = {r["teacher_code"] for r in data["rows"]}
-        assert codes == {"TCH-101", "TCH-103"}
+        assert "summary_by_course_type" in data
+        assert "events" in data
+        assert "course_type_id" in data["summary_by_course_type"]["columns"]
+        assert "program_id" in data["events"]["columns"]
 
         # Verify streaming CSV export works on parameterized read-only SQL
         csv_res = client.post(
             "/api/export/csv",
-            json={"sql_query": data["sql_query"], "sql_params": data["sql_params"]},
+            json={
+                "sql_query": data["events"]["sql_query"],
+                "sql_params": data["events"]["sql_params"],
+            },
         )
         assert csv_res.status_code == 200
-        assert "teacher_code" in csv_res.text
+        assert "program_id" in csv_res.text
 
 
 def test_courses_filter_bucket():
@@ -92,7 +99,7 @@ def test_courses_filter_bucket():
         _login(client)
         res = client.get(
             "/api/reports/courses",
-            params={"apex_name": "Karnataka Apex", "desk_id": 1},
+            params={"apex_name": "Karnataka Apex", "desk_id": 1, "course_type_ids": ["CT-EXP", "CT-TN"]},
         )
         assert res.status_code == 200
         data = res.json()

@@ -118,3 +118,10 @@ def resolve_db_password() -> str:
     if enc:
         return decrypt_secret(enc)
     return os.environ.get("PGPASSWORD", "")
+
+
+def resolve_staging_db_password() -> str:
+    enc = os.environ.get("STAGING_DB_USER_PWD", "").strip()
+    if enc:
+        return decrypt_secret(enc) if enc.startswith("fernet:") or len(enc) > 40 else enc
+    return ""

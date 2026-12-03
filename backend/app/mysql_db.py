@@ -1,0 +1,127 @@
+from __future__ import annotations
+
+import logging
+import os
+import time
+from typing import Any
+
+import pymysql
+from pymysql.cursors import DictCursor
+
+from .db import run_query
+from .secrets import resolve_staging_db_password
+
+logger = logging.getLogger("roadster.mysql")
+
+
+def is_staging_mysql_configured() -> bool:
+    return bool(os.environ.get("STAGING_DB_SERVER_IP", "").strip())
+
+
+def _execute_mysql(sql: str, params: tuple[Any, ...] | list[Any] | None = None) -> list[dict[str, Any]]:
+    host = os.environ.get("STAGING_DB_SERVER_IP", "").strip()
+    port = int(os.environ.get("STAGING_DB_SERVER_PORT", "3306").strip() or "3306")
+    database = os.environ.get("STAGING_DB_NAME", "").strip()
+    user = os.environ.get("STAGING_DB_USER_NAME", "").strip()
+    password = resolve_staging_db_password()
+
+    started = time.perf_counter()
+    compact_sql = " ".join(sql.split())
+    logger.info("Firing MySQL staging query | host=%s | params=%s | sql=%s", host, params or (), compact_sql)
+    conn = pymysql.connect(
+        host=host,
+        port=port,
+        user=user,
+        password=password,
+        database=database,
+        cursorclass=DictCursor,
+        connect_timeout=10,
+        read_timeout=20,
+    )
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, params or ())
+            rows = list(cur.fetchall())
+    finally:
+        conn.close()
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    logger.info("MySQL staging query completed | rows=%d | duration_ms=%.1f", len(rows), elapsed_ms)
+    return rows
+
+
+def read_courses(desk_ids: list[int]) -> list[dict[str, Any]]:
+    if not desk_ids:
+        return []
+
+    if is_staging_mysql_configured():
+        placeholders = ", ".join(["%s"] * len(desk_ids))
+        sql = f"""
+        SELECT
+            cov.name AS course_name,
+            s.course_type_id AS course_type_id,
+            s.course_desk_id AS desk_id,
+            cov.label AS course_label
+        FROM civicrm_course_desk_courses s, civicrm_option_value cov
+        WHERE s.course_desk_id IN ({placeholders})
+          AND s.refresh_type = 'U'
+          AND cov.refresh_type = 'U'
+          AND cov.option_group_id = 14
+          AND cov.value = s.course_type_id
+        ORDER BY desk_id, course_name
+        """
+        rows = _execute_mysql(sql, desk_ids)
+        return [
+            {
+                "course_type_id": str(r["course_type_id"]),
+                "course_name": str(r["course_name"]),
+                "course_label": str(r.get("course_label") or r["course_name"]),
+                "desk_id": int(r["desk_id"]),
+            }
+            for r in rows
+        ]
+
+    # Local dev / test fallback when Staging MySQL is not configured
+    placeholders = ", ".join(f":d_{i}" for i in range(len(desk_ids)))
+    params = {f"d_{i}": d for i, d in enumerate(desk_ids)}
+    df = run_query(
+        f"""
+        SELECT DISTINCT
+            course_type_id,
+            COALESCE(course_name, course_label, course_type_id) AS course_name,
+            COALESCE(course_label, course_name, course_type_id) AS course_label,
+            desk_id
+        FROM v_llm_secure_event_summary
+        WHERE course_type_id IS NOT NULL
+          AND desk_id IN ({placeholders})
+        ORDER BY desk_id, course_name
+        """,
+        params,
+        desk_ids=desk_ids,
+    )
+    return [
+        {
+            "course_type_id": str(r["course_type_id"]),
+            "course_name": str(r["course_name"]),
+            "course_label": str(r["course_label"]),
+            "desk_id": int(r["desk_id"]),
+        }
+        for r in df.to_dict(orient="records")
+    ]
+
+
+def read_apex(desk_ids: list[int] | None = None) -> list[str]:
+    if is_staging_mysql_configured():
+        sql = """
+        SELECT center_name
+        FROM civicrm_aol_center cac
+        WHERE cac.is_apex = 1
+        ORDER BY center_name
+        """
+        rows = _execute_mysql(sql)
+        return [str(r["center_name"]) for r in rows if r.get("center_name")]
+
+    df = run_query(
+        "SELECT DISTINCT apex_name FROM v_llm_secure_event_summary WHERE apex_name IS NOT NULL ORDER BY apex_name",
+        desk_ids=desk_ids,
+    )
+    return [str(v) for v in df["apex_name"].tolist()]
