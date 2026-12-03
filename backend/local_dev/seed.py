@@ -125,7 +125,7 @@ def init_and_seed(conn: duckdb.DuckDBPyConnection) -> None:
     for idx, tname in enumerate(teacher_names, start=1):
         gid = f"CON-TCH-{100 + idx}"
         tcode = f"TCH-{100 + idx}"
-        emp_type = "Full-Time" if idx % 3 == 0 else "Volunteer"
+        emp_type = "FullTime" if idx % 3 == 0 else "PartTime"
         loc = locations[idx % len(locations)]
         email = tname.lower().replace(" ", ".") + "@roadster.org"
         contacts.append((
@@ -182,12 +182,7 @@ def init_and_seed(conn: duckdb.DuckDBPyConnection) -> None:
         loc = locations[(i * 3 + rng.randint(0, 2)) % len(locations)]
         start_dt = base_date + timedelta(days=i * 9 + rng.randint(-3, 4))
         end_dt = start_dt + timedelta(days=rng.choice([2, 3, 4, 5, 7]))
-        if end_dt < ref_today:
-            status = "Completed"
-        elif start_dt <= ref_today <= end_dt:
-            status = "Ongoing"
-        else:
-            status = "Upcoming"
+        status = "Cancelled" if i % 18 == 0 else "Not Cancelled"
 
         geid = f"EVT-{i:04d}"
         prog_id = f"PRG-{start_dt.year}-{i:03d}"
@@ -227,10 +222,10 @@ def init_and_seed(conn: duckdb.DuckDBPyConnection) -> None:
             start_dt = ev[6]
             ev_status = ev[5]
             reg_dt = start_dt - timedelta(days=rng.randint(2, 20))
-            p_status = "Attended" if ev_status == "Completed" else ("Confirmed" if ev_status == "Ongoing" else "Registered")
+            p_status = "Completed" if ev_status == "Not Cancelled" and start_dt < ref_today else "Registered"
             gpid = f"AOLT{reg_counter:05d}"
             reg_rows.append((gpid, gid, geid, reg_dt, p_status, 0, 0))
-            pay_status = 2 if ev_status in ("Completed", "Ongoing") else rng.choice([1, 2])
+            pay_status = 2 if p_status == "Completed" else rng.choice([1, 2])
             pay_rows.append((
                 gpid, f"TXN-{reg_counter:06d}", pay_status,
                 datetime.combine(reg_dt, datetime.min.time()),

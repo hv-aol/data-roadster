@@ -58,7 +58,7 @@ def test_overview_kpis_and_dataframes():
         res = client.get("/api/overview")
         assert res.status_code == 200
         data = res.json()
-        assert data["kpis"]["total_events"] == 72
+        assert data["kpis"]["total_events"] == 68
         assert data["kpis"]["total_teachers"] == 24
         assert data["desk_breakdown"]["row_count"] == 2
         assert data["monthly_trend"]["row_count"] > 0

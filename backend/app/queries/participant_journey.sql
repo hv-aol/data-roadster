@@ -1,4 +1,4 @@
-SELECT
+SELECT DISTINCT
     global_participant_id,
     global_contact_id,
     global_event_id,

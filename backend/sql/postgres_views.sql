@@ -165,3 +165,56 @@ CREATE TABLE public.temp_course_id_mapping (
     "name" varchar(255) NULL,
     refresh_date timestamp NULL
 );
+
+-- 7. View Teacher 
+-- public.view_teacher source
+
+CREATE OR REPLACE VIEW public.view_teacher
+AS SELECT t.global_teacher_id,
+    t.teacher_id,
+    t.teacher_code,
+    replace(t."full_time/part_time"::text, ''::text, ''::text) AS "full_time/part_time",
+    t.ttc_year,
+    t."active/inactive",
+    btrim(initcap(regexp_replace(c.name::text, '\s+'::text, ' '::text, 'g'::text))) AS teacher_name,
+    c.email AS teacher_email,
+    c.phone AS teacher_phone,
+    c.gender AS teacher_gender,
+    c.birth_date AS teacher_birth_date,
+    c.city AS teacher_city,
+    c.state AS teacher_state,
+    c.country AS teacher_country,
+    c.region AS teacher_region,
+        CASE
+            WHEN c.name::text ~ '[0-9]'::text AND length(c.name::text) = 32 THEN 1
+            ELSE 0
+        END AS is_md5,
+    t.is_course_type_mapped,
+    c.is_deleted AS is_contact_deleted,
+    cc.country AS teacher_db_country,
+    t.is_ssy_teacher,
+    t.teacher_apex,
+    c.district_name AS teacher_district,
+        CASE
+            WHEN tt.global_teacher_id IS NULL THEN 0
+            ELSE 1
+        END AS is_au_active,
+        CASE
+            WHEN tt_2023.global_teacher_id IS NULL THEN 0
+            ELSE 1
+        END AS is_au_active_2023
+   FROM teacher t
+     JOIN contact c ON t.global_teacher_id::text = c.global_contact_id::text
+     LEFT JOIN country cc ON "substring"(t.global_teacher_id::text, 1, 2) = cc.iso_code
+     LEFT JOIN ( SELECT c_1.global_teacher_id
+           FROM course_teacher_fact c_1
+             JOIN event e ON c_1.global_event_id::text = e.global_event_id::text
+          WHERE e.course_event_start_date >= '2021-07-01 00:00:00'::timestamp without time zone AND e.course_event_start_date <= '2022-06-30 00:00:00'::timestamp without time zone AND (e.course_type::text = ANY (ARRAY['531'::character varying::text, '599'::character varying::text, '684'::character varying::text, '686'::character varying::text, '20'::character varying::text, '1'::character varying::text, '310'::character varying::text, '535'::character varying::text, '115'::character varying::text, '111'::character varying::text, '703'::character varying::text, '702'::character varying::text]))
+          GROUP BY c_1.global_teacher_id) tt ON tt.global_teacher_id::text = t.global_teacher_id::text
+     LEFT JOIN ( SELECT c_1.global_teacher_id
+           FROM course_teacher_fact c_1
+             JOIN event e ON c_1.global_event_id::text = e.global_event_id::text
+          WHERE e.course_event_start_date >= '2022-07-01 00:00:00'::timestamp without time zone AND e.course_event_start_date <= '2023-06-30 00:00:00'::timestamp without time zone AND (e.course_type::text = ANY (ARRAY['531'::character varying::text, '599'::character varying::text, '684'::character varying::text, '686'::character varying::text, '20'::character varying::text, '1'::character varying::text, '310'::character varying::text, '535'::character varying::text, '115'::character varying::text, '111'::character varying::text, '703'::character varying::text, '702'::character varying::text]))
+          GROUP BY c_1.global_teacher_id) tt_2023 ON tt_2023.global_teacher_id::text = t.global_teacher_id::text
+  WHERE (btrim(initcap(regexp_replace(c.name::text, '\s+'::text, ' '::text, 'g'::text))) <> ALL (ARRAY['1bb1b9dfe46c1c5a86c3a670bb73d56f'::character varying::text, '766f602d99f94e644597ab1303f6ffc7'::character varying::text])) AND t.teacher_code IS NOT NULL;
+

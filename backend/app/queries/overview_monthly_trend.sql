@@ -6,5 +6,6 @@ SELECT
     COALESCE(SUM(repeat_participants_count), 0) AS repeat_participants
 FROM v_llm_secure_event_summary
 WHERE event_start_month IS NOT NULL
+  AND COALESCE(event_status, 'Not Cancelled') != 'Cancelled'
 GROUP BY 1
 ORDER BY 1 ASC

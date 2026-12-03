@@ -15,7 +15,7 @@ MAX_RETRY_COUNT = 5
 SEMANTIC_CACHE_THRESHOLD = 0.85
 
 _FORBIDDEN_SQL_PATTERN = re.compile(
-    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|REPLACE|COPY|ATTACH|DETACH|PRAGMA|EXPORT|IMPORT|CALL|MERGE|SET|GRANT|REVOKE)\b",
+    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|COPY|ATTACH|DETACH|PRAGMA|EXPORT|IMPORT|CALL|MERGE|SET|GRANT|REVOKE)\b",
     re.IGNORECASE,
 )
 
@@ -196,11 +196,17 @@ def _extract_entity_filters(q: str) -> tuple[list[str], list[str]]:
             labels.append(label)
             break
 
-    for status in ("upcoming", "ongoing", "completed"):
-        if status in q:
-            clauses.append(f"LOWER(event_status) = '{status}'")
-            labels.append(status)
+    for status_kw, status_val in (("not cancelled", "Not Cancelled"), ("cancelled", "Cancelled")):
+        if status_kw in q:
+            clauses.append(f"event_status = '{status_val}'")
+            labels.append(status_val)
             break
+    if "upcoming" in q:
+        clauses.append("event_start_date > CURRENT_DATE")
+        labels.append("upcoming")
+    elif "ongoing" in q:
+        clauses.append("event_start_date <= CURRENT_DATE AND COALESCE(event_end_date, event_start_date) >= CURRENT_DATE")
+        labels.append("ongoing")
 
     for yr in ("2025", "2026"):
         if yr in q:
@@ -213,7 +219,7 @@ def _extract_entity_filters(q: str) -> tuple[list[str], list[str]]:
 
 def _find_matching_teacher(q: str, desk_ids: list[int]) -> tuple[str, str] | None:
     df = run_query(
-        "SELECT DISTINCT teacher_code, teacher_name FROM v_llm_secure_teacher_performance WHERE teacher_code IS NOT NULL",
+        "SELECT teacher_code, teacher_name FROM view_teacher WHERE teacher_code IS NOT NULL",
         desk_ids=desk_ids,
     )
     for row in df.to_dict(orient="records"):
@@ -513,7 +519,7 @@ ORDER BY total_registrations DESC
 SELECT
     COALESCE(transaction_status, 'NA') AS transaction_status,
     COALESCE(participant_status, 'Unknown') AS participant_status,
-    COUNT(*) AS registrations_count,
+    COUNT(DISTINCT global_participant_id) AS registrations_count,
     COUNT(DISTINCT global_contact_id) AS unique_participants
 FROM v_llm_participant_registrations
 GROUP BY 1, 2

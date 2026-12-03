@@ -229,6 +229,8 @@ def get_live_schema_context() -> str:
         "v_llm_secure_event_summary",
         "v_llm_secure_teacher_performance",
         "v_llm_participant_registrations",
+        "view_teacher",
+        "llm_course_id_mapping",
         "temp_course_id_mapping",
     ]
     lines: list[str] = ["PostgreSQL / Analytics Views & Tables:"]
@@ -248,9 +250,13 @@ def get_live_schema_context() -> str:
                 col_str = ", ".join(f"{r['column_name']} ({r['data_type']})" for _, r in cols.iterrows())
                 lines.append(f"- {tbl}: {col_str}")
     except Exception:
-        lines.append("(Live schema introspection unavailable; using schema_descriptions.md)")
+        lines.append("(Live schema introspection unavailable; using comments/descriptions)")
 
-    if SCHEMA_DESCRIPTIONS_PATH.exists():
+    comments_path = BACKEND_DIR / "sql" / "postgres_views_comments.sql"
+    if comments_path.exists():
+        lines.append("")
+        lines.append(comments_path.read_text(encoding="utf-8").strip())
+    elif SCHEMA_DESCRIPTIONS_PATH.exists():
         lines.append("")
         lines.append(SCHEMA_DESCRIPTIONS_PATH.read_text(encoding="utf-8").strip())
     return "\n".join(lines)

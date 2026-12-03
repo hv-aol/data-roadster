@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from datetime import date
 from typing import Any
 
@@ -27,63 +28,95 @@ from ..schemas import (
 
 router = APIRouter(prefix="/api", tags=["analytics"])
 
+_META_CACHE: dict[tuple[str, tuple[int, ...]], tuple[float, dict[str, Any]]] = {}
+_META_TTL_SECONDS = 600.0
+
+
+def _desk_filter_sql(desk_ids: list[int]) -> tuple[str, dict[str, Any]]:
+    placeholders = ", ".join(f":d_id_{idx}" for idx in range(len(desk_ids)))
+    params = {f"d_id_{idx}": d for idx, d in enumerate(desk_ids)}
+    return f"desk_id IN ({placeholders})", params
+
 
 @router.get("/meta")
 def get_metadata(user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, Any]:
     desk_ids = user.desk_ids
-    desks_df = run_query(
-        "SELECT DISTINCT desk_id, COALESCE(desk_name, 'Desk ' || desk_id::text) AS desk_name "
-        "FROM v_llm_secure_event_summary WHERE desk_id IS NOT NULL ORDER BY desk_id",
+    cache_key = (get_backend_mode(), tuple(sorted(desk_ids)))
+    now = time.monotonic()
+    cached = _META_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < _META_TTL_SECONDS:
+        return {
+            **cached[1],
+            "user": {"user_name": user.user_name, "desk_ids": desk_ids},
+            "active_desk_ids": desk_ids,
+        }
+
+    events_meta_df = run_query(
+        """
+        SELECT DISTINCT
+            desk_id,
+            COALESCE(desk_name, 'Desk ' || desk_id::text) AS desk_name,
+            apex_name,
+            event_district,
+            COALESCE(course_name, course_label, course_type_code) AS course_type,
+            event_status
+        FROM v_llm_secure_event_summary
+        """,
         desk_ids=desk_ids,
     )
-    apex_df = run_query(
-        "SELECT DISTINCT apex_name FROM v_llm_secure_event_summary WHERE apex_name IS NOT NULL ORDER BY apex_name",
-        desk_ids=desk_ids,
-    )
-    district_df = run_query(
-        "SELECT DISTINCT event_district FROM v_llm_secure_event_summary WHERE event_district IS NOT NULL ORDER BY event_district",
-        desk_ids=desk_ids,
-    )
-    types_df = run_query(
-        "SELECT DISTINCT COALESCE(course_label, course_name, course_type_code) AS course_type "
-        "FROM v_llm_secure_event_summary WHERE COALESCE(course_label, course_name, course_type_code) IS NOT NULL ORDER BY 1",
-        desk_ids=desk_ids,
-    )
-    status_df = run_query(
-        "SELECT DISTINCT event_status FROM v_llm_secure_event_summary WHERE event_status IS NOT NULL ORDER BY event_status",
-        desk_ids=desk_ids,
-    )
-    emp_df = run_query(
-        "SELECT DISTINCT employment_type FROM v_llm_secure_teacher_performance WHERE employment_type IS NOT NULL ORDER BY employment_type",
-        desk_ids=desk_ids,
-    )
+
+    desks_map: dict[int, str] = {}
+    apex_set: set[str] = set()
+    district_set: set[str] = set()
+    type_set: set[str] = set()
+    status_set: set[str] = set()
+
+    for row in events_meta_df.to_dict(orient="records"):
+        if row.get("desk_id") is not None:
+            desks_map[int(row["desk_id"])] = str(row["desk_name"])
+        if row.get("apex_name"):
+            apex_set.add(str(row["apex_name"]))
+        if row.get("event_district"):
+            district_set.add(str(row["event_district"]))
+        if row.get("course_type"):
+            type_set.add(str(row["course_type"]))
+        if row.get("event_status"):
+            status_set.add(str(row["event_status"]))
+
+    desks = [{"desk_id": did, "desk_name": dname} for did, dname in sorted(desks_map.items())]
+
     teachers_df = run_query(
-        "SELECT teacher_code, MAX(teacher_name) AS teacher_name, MAX(employment_type) AS employment_type "
-        "FROM v_llm_secure_teacher_performance WHERE teacher_code IS NOT NULL "
-        "GROUP BY teacher_code ORDER BY teacher_code LIMIT 100",
+        """
+        SELECT
+            teacher_code,
+            teacher_name,
+            "full_time/part_time" AS employment_type
+        FROM view_teacher
+        WHERE teacher_code IS NOT NULL
+          AND COALESCE("active/inactive", 'Active') != 'Inactive'
+        ORDER BY teacher_code
+        LIMIT 100
+        """,
         desk_ids=desk_ids,
     )
-    participants_df = run_query(
-        "SELECT global_contact_id, MAX(participant_name) AS participant_name, MAX(participant_email) AS participant_email, MAX(participant_district) AS participant_district "
-        "FROM v_llm_participant_registrations WHERE participant_email IS NOT NULL "
-        "GROUP BY global_contact_id ORDER BY participant_name LIMIT 30",
-        desk_ids=desk_ids,
-    )
-    return {
+
+    payload = {
         "backend_mode": get_backend_mode(),
         "read_only": True,
         "user": {"user_name": user.user_name, "desk_ids": desk_ids},
         "active_desk_ids": desk_ids,
-        "desks": desks_df.to_dict(orient="records"),
-        "apex_names": apex_df["apex_name"].tolist(),
-        "districts": district_df["event_district"].tolist(),
-        "course_types": types_df["course_type"].tolist(),
-        "statuses": status_df["event_status"].tolist(),
-        "employment_types": emp_df["employment_type"].tolist(),
+        "desks": desks,
+        "apex_names": sorted(apex_set),
+        "districts": sorted(district_set),
+        "course_types": sorted(type_set),
+        "statuses": sorted(status_set),
+        "employment_types": ["FullTime", "PartTime"],
         "teachers": teachers_df.to_dict(orient="records"),
-        "sample_participants": participants_df.to_dict(orient="records"),
+        "sample_participants": [],
         "schema": get_live_schema_context(),
     }
+    _META_CACHE[cache_key] = (now, payload)
+    return payload
 
 
 @router.get("/overview")
@@ -146,7 +179,9 @@ def get_teacher_performance(
         where_clauses.append(f"UPPER(teacher_code) IN ({', '.join(placeholders)})")
 
     if req.employment_type and req.employment_type.lower() != "all":
-        where_clauses.append("LOWER(employment_type) = LOWER(:employment_type)")
+        where_clauses.append(
+            "REPLACE(LOWER(COALESCE(employment_type, '')), ' ', '') = REPLACE(LOWER(:employment_type), ' ', '')"
+        )
         params["employment_type"] = req.employment_type
 
     if req.desk_id is not None:
@@ -213,7 +248,7 @@ def get_courses_report(
         where_clauses.append("desk_id = :desk_id")
         params["desk_id"] = desk_id
     if course_type:
-        where_clauses.append("COALESCE(course_label, course_name, course_type_code) = :course_type")
+        where_clauses.append("COALESCE(course_name, course_label, course_type_code) = :course_type")
         params["course_type"] = course_type
     if status:
         where_clauses.append("LOWER(event_status) = LOWER(:status)")
@@ -259,13 +294,15 @@ def search_participants(
 ) -> dict[str, Any]:
     desk_ids = user.desk_ids
     term = q.strip().lower()
-    where_clauses = ["1=1"]
-    params: dict[str, Any] = {}
-    if term:
-        where_clauses.append(
-            "(LOWER(participant_name) LIKE :term OR LOWER(participant_email) LIKE :term OR LOWER(global_contact_id) LIKE :term)"
-        )
-        params["term"] = f"%{term}%"
+    if len(term) < 2:
+        return {"participants": []}
+
+    desk_sql, desk_params = _desk_filter_sql(desk_ids)
+    where_clauses = [
+        desk_sql,
+        "(LOWER(participant_name) LIKE :term OR LOWER(participant_email) LIKE :term OR LOWER(global_contact_id) LIKE :term)",
+    ]
+    params: dict[str, Any] = {**desk_params, "term": f"%{term}%"}
 
     template = load_query_file("participants_search.sql")
     sql = template.replace("{{WHERE_CLAUSE}}", " AND ".join(where_clauses))
@@ -279,8 +316,9 @@ def get_participant_journey(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     desk_ids = user.desk_ids
+    desk_sql, desk_params = _desk_filter_sql(desk_ids)
     profile_df = run_query(
-        """
+        f"""
         SELECT
             global_contact_id,
             participant_name,
@@ -291,10 +329,11 @@ def get_participant_journey(
             participant_state,
             participant_occupation
         FROM v_llm_participant_registrations
-        WHERE LOWER(global_contact_id) = LOWER(:ident) OR LOWER(participant_email) = LOWER(:ident)
+        WHERE (LOWER(global_contact_id) = LOWER(:ident) OR LOWER(participant_email) = LOWER(:ident))
+          AND {desk_sql}
         LIMIT 1
         """,
-        {"ident": participant_id},
+        {**desk_params, "ident": participant_id},
         desk_ids=desk_ids,
     )
     if profile_df.empty:
@@ -302,8 +341,9 @@ def get_participant_journey(
 
     profile = dataframe_to_response(profile_df).rows[0]
     template = load_query_file("participant_journey.sql")
-    sql = template.replace("{{DESK_FILTER}}", "")
-    df = run_query(sql, {"ident": participant_id}, desk_ids=desk_ids)
+    sql = template.replace("{{DESK_FILTER}}", f"AND {desk_sql}")
+    params = {**desk_params, "ident": participant_id}
+    df = run_query(sql, params, desk_ids=desk_ids)
 
     paid_count = int((df["transaction_status"] == "Paid").sum()) if not df.empty else 0
     attended_count = int((df["participant_status"].str.lower() == "attended").sum()) if not df.empty else 0
@@ -311,6 +351,7 @@ def get_participant_journey(
     journey_df_resp = dataframe_to_response(
         df,
         sql_query=sql,
+        sql_params=params,
         suggested_chart=ChartSuggestion(
             chart_type="bar",
             x_key="course_event_start_date",

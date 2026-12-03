@@ -33,7 +33,7 @@ export function OverviewView({ overview, loading, onNavigate }: OverviewViewProp
     {
       label: "Active Teachers",
       value: kpis.total_teachers,
-      sub: `${kpis.part_time_or_volunteer_teachers} volunteer/part-time · ${kpis.full_time_teachers} full-time`,
+      sub: `${kpis.part_time_or_volunteer_teachers} part-time · ${kpis.full_time_teachers} full-time`,
       icon: GraduationCap,
       color: "text-emerald-600 bg-emerald-50",
       target: "teachers" as const,

@@ -1,10 +1,11 @@
 SELECT
     desk_id,
-    COALESCE(desk_name, 'Unassigned Desk') AS desk_name,
+    COALESCE(desk_name, 'Desk ' || desk_id::text) AS desk_name,
     COUNT(DISTINCT global_event_id) AS events_count,
     COALESCE(SUM(total_registered_participants), 0) AS total_registrations,
     COALESCE(SUM(new_participants_count), 0) AS new_participants,
     COALESCE(SUM(repeat_participants_count), 0) AS repeat_participants
 FROM v_llm_secure_event_summary
-GROUP BY desk_id, COALESCE(desk_name, 'Unassigned Desk')
+WHERE COALESCE(event_status, 'Not Cancelled') != 'Cancelled'
+GROUP BY desk_id, COALESCE(desk_name, 'Desk ' || desk_id::text)
 ORDER BY total_registrations DESC

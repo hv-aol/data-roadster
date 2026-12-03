@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { CheckCircle2, CreditCard, Mail, MapPin, Search, User } from "lucide-react";
 import { fetchParticipantJourney, searchParticipants } from "../api";
 import type { MetaResponse, ParticipantJourneyResponse, ParticipantSummary } from "../types";
@@ -31,10 +31,15 @@ export function ParticipantJourneyView({ meta }: ParticipantJourneyViewProps) {
   };
 
   const handleSearch = async (searchTerm?: string) => {
+    const term = (searchTerm ?? query).trim();
+    if (term.length < 2) {
+      setError("Enter at least 2 characters (name, email, or ID) to search participants.");
+      return;
+    }
     setLoadingSearch(true);
     setError(null);
     try {
-      const res = await searchParticipants(searchTerm ?? query);
+      const res = await searchParticipants(term);
       setResults(res.participants);
       if (res.participants.length > 0 && !journeyData) {
         void loadJourney(res.participants[0].global_contact_id);
@@ -45,11 +50,6 @@ export function ParticipantJourneyView({ meta }: ParticipantJourneyViewProps) {
       setLoadingSearch(false);
     }
   };
-
-  useEffect(() => {
-    void handleSearch("");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const quickSamples = meta?.sample_participants.slice(0, 6) ?? [];
 

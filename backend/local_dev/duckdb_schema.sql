@@ -220,3 +220,24 @@ WHERE (prf.is_test <> 1 OR prf.is_test IS NULL)
 
 CREATE OR REPLACE VIEW v_llm_secure_participant_registrations AS
 SELECT * FROM v_llm_participant_registrations;
+
+CREATE OR REPLACE VIEW view_teacher AS
+SELECT
+    t.global_teacher_id,
+    t.teacher_code AS teacher_id,
+    t.teacher_code,
+    REPLACE(t."full_time/part_time", ' ', '') AS "full_time/part_time",
+    t."active/inactive",
+    c.name AS teacher_name,
+    c.email AS teacher_email,
+    c.phone AS teacher_phone,
+    c.gender AS teacher_gender,
+    c.birth_date AS teacher_birth_date,
+    c.city AS teacher_city,
+    c.state AS teacher_state,
+    c.country AS teacher_country,
+    c.district_name AS teacher_district,
+    'India Apex' AS teacher_apex
+FROM teacher t
+JOIN contact c ON t.global_teacher_id = c.global_contact_id
+WHERE t.teacher_code IS NOT NULL;
