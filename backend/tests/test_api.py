@@ -17,6 +17,7 @@ def isolated_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     users_file = tmp_path / "test_users.db"
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("PGHOST", raising=False)
+    monkeypatch.delenv("STAGING_DB_SERVER_IP", raising=False)
     monkeypatch.setenv("ANALYTICS_DB_PATH", str(db_file))
     monkeypatch.setenv("USERS_DB_PATH", str(users_file))
     reset_connection()

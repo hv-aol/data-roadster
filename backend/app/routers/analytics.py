@@ -331,17 +331,25 @@ def search_participants(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     desk_ids = user.desk_ids
-    term = q.strip().lower()
-    if len(term) < 2:
+    raw = q.strip()
+    if len(raw) < 2:
         return {"participants": []}
 
     desk_sql, desk_params = _desk_filter_sql(desk_ids)
-    where_clauses = [
-        desk_sql,
-        "(LOWER(participant_name) LIKE :term OR LOWER(participant_email) LIKE :term OR LOWER(global_contact_id) LIKE :term)",
-    ]
-    params: dict[str, Any] = {**desk_params, "term": f"%{term}%"}
+    params: dict[str, Any] = {**desk_params}
 
+    # Avoid multi-column OR + LOWER() which prevents index usage in Postgres 10
+    if "@" in raw or ("." in raw and " " not in raw):
+        match_clause = "participant_email ILIKE :term"
+        params["term"] = f"%{raw}%"
+    elif " " not in raw and any(ch.isdigit() for ch in raw):
+        match_clause = "global_contact_id = :exact_id"
+        params["exact_id"] = raw
+    else:
+        match_clause = "participant_name ILIKE :term"
+        params["term"] = f"%{raw}%"
+
+    where_clauses = [desk_sql, match_clause]
     template = load_query_file("participants_search.sql")
     sql = template.replace("{{WHERE_CLAUSE}}", " AND ".join(where_clauses))
     df = run_query(sql, params, desk_ids=desk_ids)
@@ -355,33 +363,36 @@ def get_participant_journey(
 ) -> dict[str, Any]:
     desk_ids = user.desk_ids
     desk_sql, desk_params = _desk_filter_sql(desk_ids)
-    profile_df = run_query(
-        f"""
-        SELECT
-            global_contact_id,
-            participant_name,
-            participant_email,
-            participant_age,
-            participant_gender,
-            participant_district,
-            participant_state,
-            participant_occupation
-        FROM v_llm_participant_registrations
-        WHERE (LOWER(global_contact_id) = LOWER(:ident) OR LOWER(participant_email) = LOWER(:ident))
-          AND {desk_sql}
-        LIMIT 1
-        """,
-        {**desk_params, "ident": participant_id},
-        desk_ids=desk_ids,
+    ident = participant_id.strip()
+
+    # Single query: avoid separate profile scan and avoid OR across columns
+    if "@" in ident:
+        ident_filter = "participant_email ILIKE :ident"
+    else:
+        ident_filter = "global_contact_id = :ident"
+
+    template = load_query_file("participant_journey.sql")
+    sql = (
+        template.replace("{{IDENT_FILTER}}", ident_filter)
+        .replace("{{DESK_FILTER}}", f"AND {desk_sql}")
     )
-    if profile_df.empty:
+    params = {**desk_params, "ident": ident}
+    df = run_query(sql, params, desk_ids=desk_ids)
+
+    if df.empty:
         raise HTTPException(status_code=404, detail="Participant not found.")
 
-    profile = dataframe_to_response(profile_df).rows[0]
-    template = load_query_file("participant_journey.sql")
-    sql = template.replace("{{DESK_FILTER}}", f"AND {desk_sql}")
-    params = {**desk_params, "ident": participant_id}
-    df = run_query(sql, params, desk_ids=desk_ids)
+    first_row = dataframe_to_response(df.head(1)).rows[0]
+    profile = {
+        "global_contact_id": first_row.get("global_contact_id"),
+        "participant_name": first_row.get("participant_name"),
+        "participant_email": first_row.get("participant_email"),
+        "participant_age": first_row.get("participant_age"),
+        "participant_gender": first_row.get("participant_gender"),
+        "participant_district": first_row.get("participant_district"),
+        "participant_state": first_row.get("participant_state"),
+        "participant_occupation": first_row.get("participant_occupation"),
+    }
 
     paid_count = int((df["transaction_status"] == "Paid").sum()) if not df.empty else 0
     attended_count = int((df["participant_status"].str.lower() == "attended").sum()) if not df.empty else 0

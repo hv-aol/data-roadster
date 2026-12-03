@@ -10,9 +10,11 @@ import type {
 } from "./types";
 
 const REPORT_CACHE = new Map<string, unknown>();
+const IN_FLIGHT = new Map<string, Promise<unknown>>();
 
 export function clearClientCache(): void {
   REPORT_CACHE.clear();
+  IN_FLIGHT.clear();
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -104,17 +106,51 @@ export async function fetchCoursesReport(filters: {
 }
 
 export function searchParticipants(q: string): Promise<{ participants: ParticipantSummary[] }> {
+  const trimmed = q.trim();
+  const key = `participant_search:${trimmed.toLowerCase()}`;
+  const cached = REPORT_CACHE.get(key) as { participants: ParticipantSummary[] } | undefined;
+  if (cached) return Promise.resolve(cached);
+
+  const pending = IN_FLIGHT.get(key) as Promise<{ participants: ParticipantSummary[] }> | undefined;
+  if (pending) return pending;
+
   const params = new URLSearchParams();
-  if (q.trim()) params.set("q", q.trim());
-  return requestJson<{ participants: ParticipantSummary[] }>(
+  if (trimmed) params.set("q", trimmed);
+  const req = requestJson<{ participants: ParticipantSummary[] }>(
     `/api/reports/participants/search?${params.toString()}`
-  );
+  )
+    .then((res) => {
+      REPORT_CACHE.set(key, res);
+      return res;
+    })
+    .finally(() => {
+      IN_FLIGHT.delete(key);
+    });
+  IN_FLIGHT.set(key, req);
+  return req;
 }
 
 export function fetchParticipantJourney(idOrEmail: string): Promise<ParticipantJourneyResponse> {
-  return requestJson<ParticipantJourneyResponse>(
-    `/api/reports/participants/${encodeURIComponent(idOrEmail)}/journey`
-  );
+  const trimmed = idOrEmail.trim();
+  const key = `participant_journey:${trimmed.toLowerCase()}`;
+  const cached = REPORT_CACHE.get(key) as ParticipantJourneyResponse | undefined;
+  if (cached) return Promise.resolve(cached);
+
+  const pending = IN_FLIGHT.get(key) as Promise<ParticipantJourneyResponse> | undefined;
+  if (pending) return pending;
+
+  const req = requestJson<ParticipantJourneyResponse>(
+    `/api/reports/participants/${encodeURIComponent(trimmed)}/journey`
+  )
+    .then((res) => {
+      REPORT_CACHE.set(key, res);
+      return res;
+    })
+    .finally(() => {
+      IN_FLIGHT.delete(key);
+    });
+  IN_FLIGHT.set(key, req);
+  return req;
 }
 
 export function runNlpQuery(payload: {

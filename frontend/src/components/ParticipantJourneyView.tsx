@@ -131,8 +131,9 @@ export function ParticipantJourneyView({ meta }: ParticipantJourneyViewProps) {
                 <button
                   key={p.global_contact_id}
                   type="button"
+                  disabled={loadingJourney}
                   onClick={() => void loadJourney(p.global_contact_id)}
-                  className={`w-full rounded-lg border p-2.5 text-left transition ${
+                  className={`w-full rounded-lg border p-2.5 text-left transition disabled:cursor-wait disabled:opacity-70 ${
                     selected
                       ? "border-indigo-300 bg-indigo-50/70"
                       : "border-slate-100 bg-slate-50/60 hover:border-slate-200 hover:bg-slate-100/70"
@@ -159,7 +160,9 @@ export function ParticipantJourneyView({ meta }: ParticipantJourneyViewProps) {
 
         <div className="space-y-5 lg:col-span-8">
           {loadingJourney ? (
-            <div className="h-64 animate-pulse rounded-xl border border-slate-200 bg-white" />
+            <div className="flex h-64 items-center justify-center rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-500">
+              Loading participant journey...
+            </div>
           ) : journeyData ? (
             <>
               <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
