@@ -1,0 +1,495 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import sqlglot
+from sqlglot import exp
+
+logger = logging.getLogger("roadster.semantic_cache")
+
+DEFAULT_CACHE_DB_PATH = Path(__file__).resolve().parents[1] / "data" / "semantic_cache.db"
+EMBEDDING_MODEL_NAME = os.environ.get("ROADSTER_EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
+DOMAIN_GATE_THRESHOLD = float(os.environ.get("ROADSTER_DOMAIN_GATE_THRESHOLD", "0.35"))
+
+DOMAIN_ANCHORS: tuple[str, ...] = (
+    "total events courses registrations participants by desk and apex",
+    "teacher performance courses taught participants attended full time part time",
+    "upcoming ongoing completed cancelled events by state district city",
+    "new participants vs repeat participants monthly registration trend",
+    "participant journey history email contact id payment transaction status",
+    "top teachers ranked by attendance course count and completion rate",
+    "course type summary child and teen desk national desk",
+    "average participant age gender occupation by course",
+    "events in karnataka maharashtra delhi tamil nadu gujarat pune bengaluru",
+)
+
+
+@dataclass(frozen=True)
+class SemanticMatch:
+    sql: str
+    confidence_score: float
+    intent: str = "semantic_cache_hit"
+    answer: str | None = None
+    cache_id: int | None = None
+    normalized_intent: str | None = None
+
+
+def compute_schema_hash(schema_context: str) -> str:
+    return hashlib.sha256(schema_context.encode("utf-8")).hexdigest()[:16]
+
+
+def normalize_question(question: str) -> tuple[str, dict[str, Any]]:
+    """Normalize an utterance into a canonical intent string + extracted slot values."""
+    text = re.sub(r"\s+", " ", question.strip())
+    params: dict[str, Any] = {}
+
+    def _replace_top(match: re.Match[str]) -> str:
+        params["limit"] = int(match.group(2))
+        return f"{match.group(1)} {{{{limit}}}}"
+
+    normalized = re.sub(r"\b(top|first|limit)\s+(\d{1,4})\b", _replace_top, text, count=1, flags=re.IGNORECASE)
+
+    date_matches = re.findall(r"\b(\d{4}-\d{2}-\d{2})\b", normalized)
+    if len(date_matches) >= 2:
+        params["date_from"] = date_matches[0]
+        params["date_to"] = date_matches[1]
+        normalized = normalized.replace(date_matches[0], "{{date_from}}", 1)
+        normalized = normalized.replace(date_matches[1], "{{date_to}}", 1)
+    elif len(date_matches) == 1:
+        params["date_from"] = date_matches[0]
+        normalized = normalized.replace(date_matches[0], "{{date_from}}", 1)
+    else:
+        year_match = re.search(r"\b(20\d{2})\b", normalized)
+        if year_match:
+            year = year_match.group(1)
+            params["year"] = int(year)
+            normalized = normalized.replace(year, "{{year}}", 1)
+
+    normalized = re.sub(r"[?!.]+$", "", normalized).strip().lower()
+    return normalized, params
+
+
+def canonicalize_sql(sql: str, dialect: str = "postgres") -> str:
+    if "{{" in sql and "}}" in sql:
+        return re.sub(r"\s+", " ", sql.strip()).rstrip(";")
+    try:
+        parsed = sqlglot.parse_one(sql, read=dialect)
+        return parsed.sql(dialect=dialect, pretty=False)
+    except Exception:
+        return re.sub(r"\s+", " ", sql.strip()).rstrip(";")
+
+
+def bind_sql_template(sql_template: str, params: dict[str, Any]) -> str:
+    """Bind safe typed placeholders (e.g. {{limit}}, {{year}}, {{date_from}}) into SQL template."""
+    rendered = sql_template
+    for key, value in params.items():
+        token = f"{{{{{key}}}}}"
+        if token not in rendered:
+            continue
+        if isinstance(value, int):
+            rendered = rendered.replace(token, str(value))
+        elif isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            rendered = rendered.replace(token, f"'{value}'")
+        else:
+            safe_str = str(value).replace("'", "''")
+            rendered = rendered.replace(token, f"'{safe_str}'")
+    return rendered
+
+
+class _HashEmbedder:
+    """Deterministic lightweight fallback embedder for offline tests when ONNX model isn't cached."""
+
+    dim = 384
+    is_semantic = False
+
+    def embed(self, texts: list[str]) -> np.ndarray:
+        vecs = np.zeros((len(texts), self.dim), dtype=np.float32)
+        for row_idx, text in enumerate(texts):
+            tokens = re.findall(r"[a-z0-9_]+", text.lower())
+            if not tokens:
+                vecs[row_idx, 0] = 1.0
+                continue
+            for tok in tokens:
+                digest = hashlib.blake2b(tok.encode("utf-8"), digest_size=8).digest()
+                idx = int.from_bytes(digest[:4], "little") % self.dim
+                sign = 1.0 if (digest[4] & 1) == 0 else -1.0
+                vecs[row_idx, idx] += sign
+            norm = float(np.linalg.norm(vecs[row_idx]))
+            if norm > 0:
+                vecs[row_idx] /= norm
+        return vecs
+
+
+class _FastEmbedder:
+    is_semantic = True
+
+    def __init__(self, model_name: str) -> None:
+        from fastembed import TextEmbedding
+
+        self._model = TextEmbedding(model_name=model_name)
+
+    def embed(self, texts: list[str]) -> np.ndarray:
+        vectors = list(self._model.embed(texts))
+        arr = np.asarray(vectors, dtype=np.float32)
+        norms = np.linalg.norm(arr, axis=1, keepdims=True)
+        norms = np.where(norms == 0, 1.0, norms)
+        return arr / norms
+
+
+class SQLiteSemanticCache:
+    """Lightweight SQLite + numpy vector cache for normalized NLP -> SQL mappings."""
+
+    def __init__(self, db_path: Path | str | None = None, embedder_mode: str | None = None) -> None:
+        self.db_path = Path(db_path or os.environ.get("SEMANTIC_CACHE_DB_PATH") or DEFAULT_CACHE_DB_PATH)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._embedder_mode = (embedder_mode or os.environ.get("ROADSTER_EMBEDDER_MODE") or "auto").lower()
+        self._embedder: _FastEmbedder | _HashEmbedder | None = None
+        self._anchor_matrix: np.ndarray | None = None
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_db(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS semantic_cache (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    normalized_intent TEXT NOT NULL UNIQUE,
+                    sample_question TEXT NOT NULL,
+                    sql_template TEXT NOT NULL,
+                    params_json TEXT NOT NULL DEFAULT '{}',
+                    intent_label TEXT NOT NULL,
+                    answer_template TEXT,
+                    schema_hash TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    hit_count INTEGER NOT NULL DEFAULT 0,
+                    last_confidence REAL,
+                    created_by TEXT NOT NULL DEFAULT 'system',
+                    embedding BLOB NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.commit()
+
+    def _get_embedder(self) -> _FastEmbedder | _HashEmbedder:
+        if self._embedder is not None:
+            return self._embedder
+        if self._embedder_mode == "hash":
+            self._embedder = _HashEmbedder()
+            return self._embedder
+        try:
+            self._embedder = _FastEmbedder(EMBEDDING_MODEL_NAME)
+            logger.info("Loaded FastEmbed model '%s' for semantic cache.", EMBEDDING_MODEL_NAME)
+        except Exception as exc:
+            logger.warning("Falling back to hash embedder (FastEmbed unavailable: %s).", exc)
+            self._embedder = _HashEmbedder()
+        return self._embedder
+
+    def _embed_one(self, text: str) -> np.ndarray:
+        return self._get_embedder().embed([text])[0]
+
+    def is_in_domain(self, question: str) -> tuple[bool, float]:
+        """Check whether a question is semantically close to analytics domain anchors."""
+        embedder = self._get_embedder()
+        if not embedder.is_semantic:
+            return True, 1.0
+        if self._anchor_matrix is None:
+            self._anchor_matrix = embedder.embed(list(DOMAIN_ANCHORS))
+        q_vec = self._embed_one(question)
+        max_sim = float(np.max(self._anchor_matrix @ q_vec))
+        return max_sim >= DOMAIN_GATE_THRESHOLD, max_sim
+
+    def mark_stale_if_schema_changed(self, current_schema_hash: str) -> int:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE semantic_cache
+                SET status = 'stale', updated_at = ?
+                WHERE status = 'active' AND schema_hash != ?
+                """,
+                (now, current_schema_hash),
+            )
+            conn.commit()
+            return int(cur.rowcount or 0)
+
+    def lookup(
+        self,
+        question: str,
+        *,
+        schema_hash: str | None = None,
+        threshold: float = 0.90,
+    ) -> SemanticMatch | None:
+        normalized_intent, extracted_params = normalize_question(question)
+        with self._connect() as conn:
+            if schema_hash:
+                rows = conn.execute(
+                    "SELECT * FROM semantic_cache WHERE status = 'active' AND schema_hash = ?",
+                    (schema_hash,),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM semantic_cache WHERE status = 'active'").fetchall()
+
+        if not rows:
+            return None
+
+        # Fast exact normalized-intent shortcut
+        for row in rows:
+            if row["normalized_intent"] == normalized_intent:
+                return self._record_hit(row, 1.0, extracted_params)
+
+        q_vec = self._embed_one(normalized_intent)
+        vectors = []
+        valid_rows = []
+        for row in rows:
+            vec = np.frombuffer(row["embedding"], dtype=np.float32)
+            if vec.shape == q_vec.shape:
+                vectors.append(vec)
+                valid_rows.append(row)
+
+        if not valid_rows:
+            return None
+
+        matrix = np.vstack(vectors)
+        scores = matrix @ q_vec
+        best_idx = int(np.argmax(scores))
+        best_score = float(scores[best_idx])
+        if best_score < threshold:
+            return None
+
+        return self._record_hit(valid_rows[best_idx], best_score, extracted_params)
+
+    def _record_hit(self, row: sqlite3.Row, score: float, extracted_params: dict[str, Any]) -> SemanticMatch:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE semantic_cache SET hit_count = hit_count + 1, last_confidence = ?, updated_at = ? WHERE id = ?",
+                (round(score, 4), now, row["id"]),
+            )
+            conn.commit()
+
+        saved_params = json.loads(row["params_json"] or "{}")
+        merged_params = {**saved_params, **extracted_params}
+        sql = bind_sql_template(row["sql_template"], merged_params)
+        return SemanticMatch(
+            sql=sql,
+            confidence_score=round(score, 4),
+            intent=row["intent_label"],
+            answer=row["answer_template"],
+            cache_id=int(row["id"]),
+            normalized_intent=row["normalized_intent"],
+        )
+
+    def store(
+        self,
+        question: str,
+        sql: str,
+        intent: str,
+        *,
+        schema_hash: str = "",
+        answer: str | None = None,
+        intent_template: str | None = None,
+        sql_template: str | None = None,
+        params: dict[str, Any] | None = None,
+        created_by: str = "system",
+    ) -> int:
+        norm_intent, extracted_params = normalize_question(question)
+        final_intent = (intent_template or norm_intent).strip().lower()
+        merged_params = {**extracted_params, **(params or {})}
+        final_sql = canonicalize_sql(sql_template or sql)
+        vec = self._embed_one(final_intent).astype(np.float32).tobytes()
+        now = datetime.now(timezone.utc).isoformat()
+
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO semantic_cache (
+                    normalized_intent, sample_question, sql_template, params_json,
+                    intent_label, answer_template, schema_hash, status, hit_count,
+                    last_confidence, created_by, embedding, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 0, 1.0, ?, ?, ?, ?)
+                ON CONFLICT(normalized_intent) DO UPDATE SET
+                    sample_question = excluded.sample_question,
+                    sql_template = excluded.sql_template,
+                    params_json = excluded.params_json,
+                    intent_label = excluded.intent_label,
+                    answer_template = excluded.answer_template,
+                    schema_hash = excluded.schema_hash,
+                    status = 'active',
+                    embedding = excluded.embedding,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    final_intent,
+                    question.strip(),
+                    final_sql,
+                    json.dumps(merged_params),
+                    intent,
+                    answer,
+                    schema_hash,
+                    created_by,
+                    vec,
+                    now,
+                    now,
+                ),
+            )
+            conn.commit()
+            row = conn.execute(
+                "SELECT id FROM semantic_cache WHERE normalized_intent = ?",
+                (final_intent,),
+            ).fetchone()
+            return int(row["id"])
+
+    def list_entries(self, *, status: str | None = None, search: str | None = None) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        args: list[Any] = []
+        if status and status != "all":
+            clauses.append("status = ?")
+            args.append(status)
+        if search and search.strip():
+            term = f"%{search.strip()}%"
+            clauses.append("(normalized_intent LIKE ? OR sample_question LIKE ? OR sql_template LIKE ? OR intent_label LIKE ?)")
+            args.extend([term, term, term, term])
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT id, normalized_intent, sample_question, sql_template, params_json,
+                       intent_label, answer_template, schema_hash, status, hit_count,
+                       last_confidence, created_by, created_at, updated_at
+                FROM semantic_cache
+                {where}
+                ORDER BY updated_at DESC, id DESC
+                """,
+                args,
+            ).fetchall()
+        return [
+            {
+                "id": int(r["id"]),
+                "normalized_intent": r["normalized_intent"],
+                "sample_question": r["sample_question"],
+                "sql_template": r["sql_template"],
+                "params": json.loads(r["params_json"] or "{}"),
+                "intent_label": r["intent_label"],
+                "answer_template": r["answer_template"],
+                "schema_hash": r["schema_hash"],
+                "status": r["status"],
+                "hit_count": int(r["hit_count"]),
+                "last_confidence": r["last_confidence"],
+                "created_by": r["created_by"],
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+            }
+            for r in rows
+        ]
+
+    def update_entry(
+        self,
+        cache_id: int,
+        *,
+        normalized_intent: str | None = None,
+        sql_template: str | None = None,
+        answer_template: str | None = None,
+        status: str | None = None,
+        schema_hash: str | None = None,
+    ) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            existing = conn.execute("SELECT * FROM semantic_cache WHERE id = ?", (cache_id,)).fetchone()
+            if not existing:
+                return None
+
+            next_intent = (normalized_intent or existing["normalized_intent"]).strip().lower()
+            next_sql = canonicalize_sql(sql_template) if sql_template is not None else existing["sql_template"]
+            next_answer = answer_template if answer_template is not None else existing["answer_template"]
+            next_status = status or existing["status"]
+            next_hash = schema_hash or existing["schema_hash"]
+            next_vec = (
+                self._embed_one(next_intent).astype(np.float32).tobytes()
+                if normalized_intent is not None
+                else existing["embedding"]
+            )
+            now = datetime.now(timezone.utc).isoformat()
+            conn.execute(
+                """
+                UPDATE semantic_cache
+                SET normalized_intent = ?, sql_template = ?, answer_template = ?,
+                    status = ?, schema_hash = ?, embedding = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (next_intent, next_sql, next_answer, next_status, next_hash, next_vec, now, cache_id),
+            )
+            conn.commit()
+        entries = [e for e in self.list_entries() if e["id"] == cache_id]
+        return entries[0] if entries else None
+
+    def set_status(self, cache_id: int, status: str) -> bool:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE semantic_cache SET status = ?, updated_at = ? WHERE id = ?",
+                (status, now, cache_id),
+            )
+            conn.commit()
+            return bool(cur.rowcount)
+
+    def delete_entry(self, cache_id: int) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM semantic_cache WHERE id = ?", (cache_id,))
+            conn.commit()
+            return bool(cur.rowcount)
+
+
+def validate_sql_ast_allowlist(sql: str, allowed_tables: set[str], dialect: str = "postgres") -> str:
+    """Parse SQL with sqlglot and enforce single-statement read-only SELECT + table allowlist."""
+    cleaned = sql.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:sql)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    cleaned = cleaned.strip().rstrip(";").strip()
+    if not cleaned:
+        raise ValueError("Empty SQL query.")
+
+    try:
+        statements = sqlglot.parse(cleaned, read=dialect)
+    except Exception as exc:
+        raise ValueError(f"Invalid SQL syntax: {exc}") from exc
+
+    if len(statements) != 1 or statements[0] is None:
+        raise ValueError("Only a single SQL statement is permitted.")
+
+    stmt = statements[0]
+    if not isinstance(stmt, (exp.Select, exp.Union, exp.Subquery)):
+        raise ValueError("Only read-only SELECT queries are permitted.")
+
+    cte_names = {
+        cte.alias_or_name.lower()
+        for cte in stmt.find_all(exp.CTE)
+        if cte.alias_or_name
+    }
+    referenced = {
+        tbl.name.lower()
+        for tbl in stmt.find_all(exp.Table)
+        if tbl.name and tbl.name.lower() not in cte_names
+    }
+    disallowed = sorted(referenced - {t.lower() for t in allowed_tables})
+    if disallowed:
+        raise ValueError(f"Query references disallowed table/view(s): {', '.join(disallowed)}")
+
+    return cleaned

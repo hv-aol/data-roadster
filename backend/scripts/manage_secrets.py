@@ -113,6 +113,17 @@ def cmd_verify(env_file: Path) -> None:
     plaintext = decrypt_secret(enc)
     print(f"OK: PGPASSWORD_ENC in {env_file} decrypted successfully (length {len(plaintext)} chars).")
 
+def cmd_staging_verify(env_file: Path) -> None:
+    load_dotenv(env_file, override=True)
+    import os
+
+    enc = os.environ.get("STAGING_DB_USER_PWD", "").strip()
+    if not enc:
+        print(f"No STAGING_DB_USER_PWD found in {env_file}.", file=sys.stderr)
+        sys.exit(1)
+    plaintext = decrypt_secret(enc)
+    print(f"OK: STAGING_DB_USER_PWD in {env_file} decrypted successfully (length {len(plaintext)} chars).")
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Manage encrypted DB credentials for Date Roadster.")
@@ -150,6 +161,14 @@ def main() -> None:
         help="Target .env file (default: backend/.env).",
     )
 
+    p_ver = sub.add_parser("staging-verify", help="Verify that STAGING_DB_USER_PWD in .env decrypts cleanly.")
+    p_ver.add_argument(
+        "--env-file",
+        type=Path,
+        default=BACKEND_DIR / ".env",
+        help="Target .env file (default: backend/.env).",
+    )
+
     args = parser.parse_args()
     if args.command == "init-key":
         cmd_init_key(args.store)
@@ -159,6 +178,8 @@ def main() -> None:
         cmd_encrypt_staging(args.env_file)
     elif args.command == "verify":
         cmd_verify(args.env_file)
+    elif args.command == "staging-verify":
+        cmd_staging_verify(args.env_file)
 
 
 if __name__ == "__main__":

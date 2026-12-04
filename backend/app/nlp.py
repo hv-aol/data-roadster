@@ -1,18 +1,41 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
-from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any
 
 import httpx
+from pydantic import BaseModel, Field
 
 from .db import dataframe_to_response, get_backend_mode, get_live_schema_context, run_query
 from .schemas import ChartSuggestion, NLPQueryResponse
+from .semantic_cache import (
+    SQLiteSemanticCache,
+    SemanticMatch,
+    compute_schema_hash,
+    validate_sql_ast_allowlist,
+)
 
-MAX_RETRY_COUNT = 5
-SEMANTIC_CACHE_THRESHOLD = 0.85
+logger = logging.getLogger("roadster.nlp")
+
+MAX_RETRY_COUNT = int(os.environ.get("NLP_MAX_RETRY_COUNT", "4"))
+SEMANTIC_CACHE_THRESHOLD = float(os.environ.get("NLP_CACHE_THRESHOLD", "0.90"))
+
+ALLOWED_NLP_TABLES: set[str] = {
+    "v_llm_secure_event_summary",
+    "v_llm_secure_teacher_performance",
+    "v_llm_participant_registrations",
+    "view_teacher",
+    "llm_course_id_mapping",
+    "temp_course_id_mapping",
+}
+
+_PROMPT_INJECTION_PATTERN = re.compile(
+    r"(ignore\s+(all\s+)?previous\s+instructions|system\s+prompt|drop\s+table|pg_catalog|information_schema)",
+    re.IGNORECASE,
+)
 
 _FORBIDDEN_SQL_PATTERN = re.compile(
     r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|COPY|ATTACH|DETACH|PRAGMA|EXPORT|IMPORT|CALL|MERGE|SET|GRANT|REVOKE)\b",
@@ -43,36 +66,52 @@ _DESK_FILTERS: list[tuple[list[str], str, str]] = [
 ]
 
 
-@dataclass(frozen=True)
-class SemanticMatch:
-    sql: str
-    confidence_score: float
-    intent: str = "semantic_cache_hit"
-    answer: str | None = None
-
-
-class SemanticCacheProvider(Protocol):
-    """Pluggable Phase 2 vector/semantic cache interface."""
-
-    def lookup(self, question: str) -> SemanticMatch | None: ...
-
-    def store(self, question: str, sql: str, intent: str) -> None: ...
-
-
 class NoopSemanticCache:
-    def lookup(self, question: str) -> SemanticMatch | None:
+    def mark_stale_if_schema_changed(self, current_schema_hash: str) -> int:
+        return 0
+
+    def is_in_domain(self, question: str) -> tuple[bool, float]:
+        return True, 1.0
+
+    def lookup(self, question: str, **kwargs: Any) -> SemanticMatch | None:
         return None
 
-    def store(self, question: str, sql: str, intent: str) -> None:
+    def store(self, question: str, sql: str, intent: str, **kwargs: Any) -> int | None:
         return None
 
+    def set_status(self, cache_id: int, status: str) -> bool:
+        return False
 
-_SEMANTIC_CACHE: SemanticCacheProvider = NoopSemanticCache()
+
+_SEMANTIC_CACHE: Any = None
 
 
-def set_semantic_cache(provider: SemanticCacheProvider) -> None:
+def get_semantic_cache() -> Any:
+    global _SEMANTIC_CACHE
+    if _SEMANTIC_CACHE is None:
+        _SEMANTIC_CACHE = SQLiteSemanticCache()
+    return _SEMANTIC_CACHE
+
+
+def set_semantic_cache(provider: Any) -> None:
     global _SEMANTIC_CACHE
     _SEMANTIC_CACHE = provider
+
+
+class OutOfContextError(ValueError):
+    """Raised when a question is outside the analytics domain/schema."""
+
+
+class LLMGeneratedResponse(BaseModel):
+    in_scope: bool = True
+    reason: str | None = None
+    sql: str = ""
+    intent: str = "external_llm_query"
+    intent_template: str | None = None
+    sql_template: str | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+    answer: str | None = None
+    suggested_chart: dict[str, Any] | None = None
 
 
 def validate_read_only_sql(sql: str) -> str:
@@ -90,7 +129,8 @@ def validate_read_only_sql(sql: str) -> str:
         raise ValueError("Only read-only SELECT or WITH queries are permitted.")
     if _FORBIDDEN_SQL_PATTERN.search(cleaned):
         raise ValueError("Query contains forbidden write/DDL keywords.")
-    return cleaned
+    dialect = "postgres" if get_backend_mode() == "postgres" else "duckdb"
+    return validate_sql_ast_allowlist(cleaned, ALLOWED_NLP_TABLES, dialect=dialect)
 
 
 def _extract_json_block(text: str) -> dict[str, Any] | None:
@@ -135,27 +175,36 @@ async def _query_external_llm(
     dialect = "postgresql" if get_backend_mode() == "postgres" else "duckdb"
 
     is_chat_completions = endpoint.rstrip("/").endswith("/chat/completions")
+    system_prompt = (
+        f"You are an analytics SQL assistant for {dialect}. Return ONLY a JSON object with keys:\n"
+        '- "in_scope": boolean (false if the question cannot be answered from the schema below or is unrelated to events, courses, teachers, participants, desks, or apexes)\n'
+        '- "reason": short explanation when in_scope is false\n'
+        '- "sql": valid read-only SELECT/WITH query using ONLY the allowed views/tables in the schema\n'
+        '- "intent": short snake_case label\n'
+        '- "intent_template": normalized question template with {{limit}}, {{date_from}}, {{date_to}}, {{year}}, {{city}} placeholders if applicable\n'
+        '- "sql_template": parameterized SQL template matching intent_template\n'
+        '- "params": object of extracted parameter values\n'
+        '- "answer": 1-2 sentence summary\n'
+        '- "suggested_chart": {"chart_type": "bar|line|area|pie|scatter", "x_key": str, "y_keys": [str], "title": str}\n\n'
+        + schema_context
+    )
     if is_chat_completions:
-        system_prompt = (
-            f"You are an analytics SQL assistant for {dialect}. Return ONLY a JSON object with keys: "
-            '"sql" (valid read-only SELECT query), "answer" (1-2 sentence summary), '
-            '"intent" (short label), and "suggested_chart" (object with chart_type, x_key, y_keys, title).\n\n'
-            + schema_context
-        )
         payload: dict[str, Any] = {
             "model": model or "gpt-4o-mini",
             "temperature": 0,
+            "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": prompt},
             ],
         }
     elif tenant_id is not None:
-        payload = {"tenantId": tenant_id, "query": prompt}
+        payload = {"tenantId": tenant_id, "query": prompt, "schema": schema_context, "dialect": dialect}
     else:
         payload = {
             "question": prompt,
             "schema": schema_context,
+            "system_prompt": system_prompt,
             "dialect": dialect,
             "model": model,
         }
@@ -570,45 +619,78 @@ async def execute_nlp_query(
     llm_api_key: str | None = None,
     llm_model: str | None = None,
     tenant_id: int | None = None,
+    force_refresh: bool = False,
+    user_name: str = "system",
 ) -> NLPQueryResponse:
-    # Phase 2 hook: check pluggable semantic/vector cache first
-    cached = _SEMANTIC_CACHE.lookup(question)
-    if cached and cached.confidence_score >= SEMANTIC_CACHE_THRESHOLD:
-        safe_sql = validate_read_only_sql(cached.sql)
-        df = run_query(safe_sql, desk_ids=desk_ids)
-        base = dataframe_to_response(df, sql_query=safe_sql)
-        chart = _infer_chart_from_df(base.columns, base.column_types, question)
-        base.suggested_chart = chart
-        return NLPQueryResponse(
-            **base.model_dump(),
-            answer=cached.answer or f"Matched cached query (confidence {cached.confidence_score:.2f}).",
-            mode="semantic_cache",
-            intent=cached.intent,
-            confidence_score=cached.confidence_score,
-            cache_hit=True,
-            retries_used=0,
-        )
+    if _PROMPT_INJECTION_PATTERN.search(question):
+        raise OutOfContextError("Out of context: disallowed instruction or system-table reference.")
+
+    cache = get_semantic_cache()
+    schema_hash = compute_schema_hash(get_live_schema_context())
+    if hasattr(cache, "mark_stale_if_schema_changed"):
+        cache.mark_stale_if_schema_changed(schema_hash)
+
+    if not force_refresh:
+        try:
+            cached = cache.lookup(question, schema_hash=schema_hash, threshold=SEMANTIC_CACHE_THRESHOLD)
+        except TypeError:
+            cached = cache.lookup(question)
+        if cached and cached.confidence_score >= SEMANTIC_CACHE_THRESHOLD:
+            try:
+                safe_sql = validate_read_only_sql(cached.sql)
+                df = run_query(safe_sql, desk_ids=desk_ids)
+                base = dataframe_to_response(df, sql_query=safe_sql)
+                base.suggested_chart = _infer_chart_from_df(base.columns, base.column_types, question)
+                return NLPQueryResponse(
+                    **base.model_dump(),
+                    answer=cached.answer or f"Matched cached query (confidence {cached.confidence_score * 100:.1f}%).",
+                    mode="semantic_cache",
+                    intent=cached.intent,
+                    confidence_score=cached.confidence_score,
+                    cache_hit=True,
+                    cache_id=getattr(cached, "cache_id", None),
+                    retries_used=0,
+                )
+            except Exception as exc:
+                logger.warning("Cached query id=%s failed execution (%s); marking invalid.", getattr(cached, "cache_id", None), exc)
+                if getattr(cached, "cache_id", None) is not None and hasattr(cache, "set_status"):
+                    cache.set_status(cached.cache_id, "invalid")
 
     effective_endpoint = (llm_endpoint or os.environ.get("LLM_API_URL") or "").strip()
     effective_key = llm_api_key or os.environ.get("LLM_API_KEY")
     effective_model = llm_model or os.environ.get("LLM_MODEL")
 
     if effective_endpoint:
+        if hasattr(cache, "is_in_domain"):
+            in_domain, domain_sim = cache.is_in_domain(question)
+            if not in_domain:
+                raise OutOfContextError(
+                    f"Out of context (domain similarity {domain_sim:.2f}): ask about events, courses, "
+                    "teachers, participants, desks, or apexes."
+                )
+
         prompt = question
         last_error: Exception | None = None
         for attempt in range(MAX_RETRY_COUNT):
-            llm_result = await _query_external_llm(
-                prompt,
-                effective_endpoint,
-                effective_key,
-                effective_model,
-                tenant_id=tenant_id,
-            )
-            raw_sql = str(llm_result["sql"])
+            raw_sql = ""
             try:
+                llm_result = await _query_external_llm(
+                    prompt,
+                    effective_endpoint,
+                    effective_key,
+                    effective_model,
+                    tenant_id=tenant_id,
+                )
+                parsed = LLMGeneratedResponse(**llm_result)
+                if not parsed.in_scope:
+                    raise OutOfContextError(
+                        parsed.reason or "Out of context: question cannot be answered from the available schema."
+                    )
+
+                raw_sql = parsed.sql
                 safe_sql = validate_read_only_sql(raw_sql)
                 df = run_query(safe_sql, desk_ids=desk_ids)
-                chart_raw = llm_result.get("suggested_chart")
+                chart_raw = parsed.suggested_chart
                 suggested_chart = (
                     ChartSuggestion(**chart_raw)
                     if isinstance(chart_raw, dict) and {"x_key", "y_keys", "title"} <= chart_raw.keys()
@@ -617,28 +699,43 @@ async def execute_nlp_query(
                 base = dataframe_to_response(df, sql_query=safe_sql, suggested_chart=suggested_chart)
                 if base.suggested_chart is None:
                     base.suggested_chart = _infer_chart_from_df(base.columns, base.column_types, question)
-                _SEMANTIC_CACHE.store(question, safe_sql, str(llm_result.get("intent") or "external_llm_query"))
+
+                answer_text = str(
+                    parsed.answer or f"Returned {base.total_row_count} rows from external LLM SQL query."
+                )
+                cache_id = cache.store(
+                    question,
+                    safe_sql,
+                    parsed.intent,
+                    schema_hash=schema_hash,
+                    answer=answer_text,
+                    intent_template=parsed.intent_template,
+                    sql_template=parsed.sql_template,
+                    params=parsed.params,
+                    created_by=user_name,
+                )
                 return NLPQueryResponse(
                     **base.model_dump(),
-                    answer=str(
-                        llm_result.get("answer")
-                        or f"Returned {base.total_row_count} rows from external LLM SQL query."
-                    ),
+                    answer=answer_text,
                     mode="external_llm",
-                    intent=str(llm_result.get("intent") or "external_llm_query"),
+                    intent=parsed.intent,
                     confidence_score=None,
                     cache_hit=False,
+                    cache_id=cache_id,
                     retries_used=attempt,
                 )
+            except OutOfContextError:
+                raise
             except Exception as exc:
                 last_error = exc
-                prompt = (
-                    f"Original Question: {question}\n"
-                    f"Failed Query Attempt: {raw_sql}\n"
-                    f"Database Error: {exc}\n"
-                    "Constraint: Only use columns explicitly listed in the Database Schema above. "
-                    "Return a valid read-only SELECT query."
-                )
+
+            prompt = (
+                f"Original Question: {question}\n"
+                f"Failed Query Attempt: {raw_sql}\n"
+                f"Error: {last_error}\n"
+                "Constraint: Only use views/columns explicitly listed in the Database Schema above. "
+                "Return valid JSON with 'in_scope': true and a valid read-only SELECT query in 'sql'."
+            )
 
         raise RuntimeError(f"External LLM SQL failed after {MAX_RETRY_COUNT} attempts: {last_error}")
 
@@ -653,5 +750,6 @@ async def execute_nlp_query(
         intent=intent,
         confidence_score=1.0,
         cache_hit=False,
+        cache_id=None,
         retries_used=0,
     )

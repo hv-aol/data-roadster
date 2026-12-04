@@ -29,7 +29,25 @@ export interface NLPQueryResponse extends DataFrameResponse {
   intent: string;
   confidence_score?: number | null;
   cache_hit?: boolean;
+  cache_id?: number | null;
   retries_used?: number;
+}
+
+export interface SemanticCacheEntry {
+  id: number;
+  normalized_intent: string;
+  sample_question: string;
+  sql_template: string;
+  params: Record<string, unknown>;
+  intent_label: string;
+  answer_template?: string | null;
+  schema_hash: string;
+  status: "active" | "stale" | "flagged" | "invalid";
+  hit_count: number;
+  last_confidence?: number | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface UserSession {

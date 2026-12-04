@@ -4,6 +4,7 @@ import {
   BarChart2,
   BookOpen,
   Database,
+  DatabaseZap,
   GraduationCap,
   LogOut,
   ShieldCheck,
@@ -11,6 +12,7 @@ import {
   Users,
 } from "lucide-react";
 import { fetchMe, fetchMeta, fetchOverview, logout } from "./api";
+import { AdminCacheView } from "./components/AdminCacheView";
 import { CourseExplorerView } from "./components/CourseExplorerView";
 import { LoginView } from "./components/LoginView";
 import { NlpQueryView } from "./components/NlpQueryView";
@@ -19,14 +21,15 @@ import { ParticipantJourneyView } from "./components/ParticipantJourneyView";
 import { TeacherPerformanceView } from "./components/TeacherPerformanceView";
 import type { LlmConfig, MetaResponse, OverviewResponse, UserSession } from "./types";
 
-type TabId = "overview" | "teachers" | "courses" | "participants" | "nlp";
+type TabId = "overview" | "teachers" | "courses" | "participants" | "nlp" | "admin_cache";
 
-const NAV_ITEMS: { id: TabId; label: string; subtitle: string; icon: typeof BarChart2 }[] = [
+const NAV_ITEMS: { id: TabId; label: string; subtitle: string; icon: typeof BarChart2; adminOnly?: boolean }[] = [
   { id: "overview", label: "Overview", subtitle: "Organization KPIs", icon: BarChart2 },
   { id: "teachers", label: "Teacher Performance", subtitle: "Codes & Attendance", icon: GraduationCap },
   { id: "courses", label: "Event Explorer", subtitle: "Apex, District & Desk", icon: BookOpen },
   { id: "participants", label: "Participant Journey", subtitle: "Course History", icon: Users },
-  { id: "nlp", label: "Ad-Hoc AI & Graphs", subtitle: "LangChain4j + Charts", icon: Sparkles },
+  { id: "nlp", label: "Ad-Hoc AI & Graphs", subtitle: "LLM + Semantic Cache", icon: Sparkles },
+  { id: "admin_cache", label: "Semantic Cache", subtitle: "Admin Cache Manager", icon: DatabaseZap, adminOnly: true },
 ];
 
 export function App() {
@@ -122,7 +125,7 @@ export function App() {
         </div>
 
         <nav className="flex gap-1 overflow-x-auto p-3 lg:flex-1 lg:flex-col lg:gap-1">
-          {NAV_ITEMS.map((item) => {
+          {NAV_ITEMS.filter((item) => !item.adminOnly || user.user_name === "admin").map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
@@ -219,6 +222,11 @@ export function App() {
           <div className={activeTab === "nlp" ? "block" : "hidden"}>
             <NlpQueryView llmConfig={llmConfig} onUpdateLlmConfig={setLlmConfig} />
           </div>
+          {user.user_name === "admin" && (
+            <div className={activeTab === "admin_cache" ? "block" : "hidden"}>
+              <AdminCacheView />
+            </div>
+          )}
         </div>
       </main>
     </div>

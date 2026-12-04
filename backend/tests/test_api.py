@@ -182,3 +182,113 @@ def test_encrypted_db_password_roundtrip(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("ROADSTER_MASTER_KEY", master_key)
     monkeypatch.setenv("PGPASSWORD_ENC", token)
     assert resolve_db_password() == secret
+
+
+def test_sql_ast_allowlist_and_semantic_cache_flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from app import nlp
+    from app.semantic_cache import SQLiteSemanticCache, normalize_question
+
+    # 1. Disallowed table / system catalog blocked by sqlglot AST guardrail
+    with pytest.raises(ValueError, match="disallowed"):
+        validate_read_only_sql("SELECT * FROM pg_catalog.pg_tables")
+    with pytest.raises(ValueError, match="disallowed"):
+        validate_read_only_sql("SELECT * FROM users")
+
+    # 2. Query normalization extracts limit & date slots
+    norm, params = normalize_question("Top 5 teachers in 2025?")
+    assert norm == "top {{limit}} teachers in {{year}}"
+    assert params == {"limit": 5, "year": 2025}
+
+    # 3. Real SQLiteSemanticCache with offline hash embedder + mocked external LLM retry
+    cache_db = tmp_path / "semantic_cache.db"
+    real_cache = SQLiteSemanticCache(db_path=cache_db, embedder_mode="hash")
+    set_semantic_cache(real_cache)
+
+    calls = {"n": 0}
+
+    async def fake_llm(prompt: str, endpoint: str, api_key: str | None, model: str | None, tenant_id: int | None = None):
+        calls["n"] += 1
+        if "weather" in prompt.lower():
+            return {"in_scope": False, "reason": "Weather is not in the analytics schema.", "sql": ""}
+        if calls["n"] == 1:
+            return {
+                "in_scope": True,
+                "sql": "SELECT nonexistent_col FROM v_llm_secure_event_summary",
+                "intent": "desk_events",
+            }
+        return {
+            "in_scope": True,
+            "sql": "SELECT desk_id, COUNT(DISTINCT global_event_id) AS events FROM v_llm_secure_event_summary GROUP BY 1 LIMIT 5",
+            "intent": "top_desk_events",
+            "intent_template": "top {{limit}} desks by events",
+            "sql_template": "SELECT desk_id, COUNT(DISTINCT global_event_id) AS events FROM v_llm_secure_event_summary GROUP BY 1 LIMIT {{limit}}",
+            "params": {"limit": 5},
+            "answer": "Events grouped by desk.",
+        }
+
+    monkeypatch.setattr(nlp, "_query_external_llm", fake_llm)
+
+    with TestClient(app) as client:
+        _login(client, "admin", "admin123")
+
+        # Out-of-context fails fast (1 LLM call, not cached)
+        ooc = client.post(
+            "/api/nlp/query",
+            json={"question": "What is the weather tomorrow?", "llm_endpoint": "http://mock.local/llm"},
+        )
+        assert ooc.status_code == 400
+        assert "not in the analytics schema" in ooc.json()["detail"]
+        assert len(real_cache.list_entries()) == 0
+
+        # Reset call counter; first attempt fails DB column check, second succeeds & caches
+        calls["n"] = 0
+        res1 = client.post(
+            "/api/nlp/query",
+            json={"question": "Top 5 desks by events", "llm_endpoint": "http://mock.local/llm"},
+        )
+        assert res1.status_code == 200
+        d1 = res1.json()
+        assert d1["mode"] == "external_llm"
+        assert d1["retries_used"] == 1
+        assert d1["cache_hit"] is False
+        assert d1["cache_id"] is not None
+
+        # Similar parameterized query hits semantic cache directly without calling LLM
+        res2 = client.post(
+            "/api/nlp/query",
+            json={"question": "Top 3 desks by events", "llm_endpoint": "http://mock.local/llm"},
+        )
+        assert res2.status_code == 200
+        d2 = res2.json()
+        assert d2["mode"] == "semantic_cache"
+        assert d2["cache_hit"] is True
+        assert d2["confidence_score"] >= 0.90
+        assert calls["n"] == 2  # LLM was NOT called again
+
+        # Admin endpoints: list, test, update, flag, delete
+        listed = client.get("/api/nlp/cache")
+        assert listed.status_code == 200
+        assert len(listed.json()["entries"]) == 1
+        entry_id = listed.json()["entries"][0]["id"]
+
+        tested = client.post(
+            "/api/nlp/cache/test",
+            json={"sql_template": "SELECT desk_id FROM v_llm_secure_event_summary LIMIT {{limit}}"},
+        )
+        assert tested.status_code == 200
+
+        flagged = client.post(f"/api/nlp/cache/{entry_id}/flag")
+        assert flagged.status_code == 200
+        assert flagged.json()["status"] == "flagged"
+
+        updated = client.put(f"/api/nlp/cache/{entry_id}", json={"status": "active"})
+        assert updated.status_code == 200
+        assert updated.json()["entry"]["status"] == "active"
+
+        deleted = client.delete(f"/api/nlp/cache/{entry_id}")
+        assert deleted.status_code == 200
+
+        # Non-admin user cannot access admin cache endpoints
+        _login(client, "ct_analyst", "ct123")
+        forbidden = client.get("/api/nlp/cache")
+        assert forbidden.status_code == 403

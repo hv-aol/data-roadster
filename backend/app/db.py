@@ -120,14 +120,25 @@ def run_query(
         pg_sql = _bind_named_params(sql, "postgres")
         compact_sql = " ".join(pg_sql.split())
         logger.info("Firing PostgreSQL query | desk_ids=[%s] | params=%s | sql=%s", desk_str, params or {}, compact_sql)
-        with psycopg.connect(conninfo, **kwargs) as conn:
-            conn.read_only = True
-            with conn:
-                with conn.cursor() as cur:
-                    cur.execute("SELECT set_config('app.desk_ids', %s, false)", (desk_str,))
-                    cur.execute(pg_sql, params or {})
-                    rows = cur.fetchmany(MAX_DATAFRAME_ROWS) if cur.description else []
-                    cols = [desc.name for desc in cur.description] if cur.description else []
+        try:
+            with psycopg.connect(conninfo, **kwargs) as conn:
+                conn.read_only = True
+                with conn:
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT set_config('app.desk_ids', %s, false)", (desk_str,))
+                        cur.execute(pg_sql, params or {})
+                        rows = cur.fetchmany(MAX_DATAFRAME_ROWS) if cur.description else []
+                        cols = [desc.name for desc in cur.description] if cur.description else []
+        except Exception as exc:
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            logger.exception(
+                "PostgreSQL query failed | duration_ms=%.1f | desk_ids=[%s] | error=%s | sql=%s",
+                elapsed_ms,
+                desk_str,
+                exc,
+                compact_sql,
+            )
+            raise
         elapsed_ms = (time.perf_counter() - started) * 1000
         logger.info("PostgreSQL query completed | rows=%d | duration_ms=%.1f", len(rows), elapsed_ms)
         return pd.DataFrame(rows, columns=cols)
@@ -137,7 +148,18 @@ def run_query(
     duck_sql = _bind_named_params(sql, "duckdb")
     compact_sql = " ".join(duck_sql.split())
     logger.info("Firing DuckDB query | desk_ids=%s | params=%s | sql=%s", desk_ids, params or {}, compact_sql)
-    df = run_duckdb_query(duck_sql, params)
+    try:
+        df = run_duckdb_query(duck_sql, params)
+    except Exception as exc:
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        logger.exception(
+            "DuckDB query failed | duration_ms=%.1f | desk_ids=%s | error=%s | sql=%s",
+            elapsed_ms,
+            desk_ids,
+            exc,
+            compact_sql,
+        )
+        raise
     elapsed_ms = (time.perf_counter() - started) * 1000
     logger.info("DuckDB query completed | rows=%d | duration_ms=%.1f", len(df), elapsed_ms)
     return df

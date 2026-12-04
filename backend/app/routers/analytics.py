@@ -17,16 +17,19 @@ from ..db import (
     stream_query_csv,
 )
 from ..mysql_db import is_staging_mysql_configured, read_apex, read_courses
-from ..nlp import execute_nlp_query, validate_read_only_sql
+from ..nlp import execute_nlp_query, get_semantic_cache, validate_read_only_sql
 from ..schemas import (
     ChartSuggestion,
     CsvExportRequest,
     DataFrameResponse,
     NLPQueryRequest,
     NLPQueryResponse,
+    SemanticCacheTestRequest,
+    SemanticCacheUpdateRequest,
     TeacherReportRequest,
     TeacherReportResponse,
 )
+from ..semantic_cache import bind_sql_template, compute_schema_hash
 
 router = APIRouter(prefix="/api", tags=["analytics"])
 
@@ -433,11 +436,104 @@ async def run_nlp_query(
             llm_api_key=req.llm_api_key,
             llm_model=req.llm_model,
             tenant_id=req.tenant_id,
+            force_refresh=req.force_refresh,
+            user_name=user.user_name,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"NLP query execution failed: {exc}") from exc
+
+
+def _require_admin(user: AuthenticatedUser) -> None:
+    if user.user_name != "admin":
+        raise HTTPException(status_code=403, detail="Admin privileges required.")
+
+
+@router.post("/nlp/cache/{cache_id}/flag")
+def flag_semantic_cache_entry(
+    cache_id: int,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    ok = get_semantic_cache().set_status(cache_id, "flagged")
+    if not ok:
+        raise HTTPException(status_code=404, detail="Cached query entry not found.")
+    return {"status": "flagged", "cache_id": cache_id}
+
+
+@router.get("/nlp/cache")
+def list_semantic_cache(
+    status: str | None = Query(default=None),
+    search: str | None = Query(default=None),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_admin(user)
+    schema_hash = compute_schema_hash(get_live_schema_context())
+    entries = get_semantic_cache().list_entries(status=status, search=search)
+    return {"current_schema_hash": schema_hash, "entries": entries}
+
+
+@router.put("/nlp/cache/{cache_id}")
+def update_semantic_cache_entry(
+    cache_id: int,
+    req: SemanticCacheUpdateRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_admin(user)
+    if req.sql_template is not None:
+        try:
+            test_sql = bind_sql_template(
+                req.sql_template,
+                {"limit": 10, "year": 2025, "date_from": "2025-01-01", "date_to": "2026-01-01"},
+            )
+            validate_read_only_sql(test_sql)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    schema_hash = compute_schema_hash(get_live_schema_context()) if req.status == "active" else None
+    updated = get_semantic_cache().update_entry(
+        cache_id,
+        normalized_intent=req.normalized_intent,
+        sql_template=req.sql_template,
+        answer_template=req.answer_template,
+        status=req.status,
+        schema_hash=schema_hash,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="Cached query entry not found.")
+    return {"entry": updated}
+
+
+@router.post("/nlp/cache/test")
+def test_semantic_cache_sql(
+    req: SemanticCacheTestRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> DataFrameResponse:
+    _require_admin(user)
+    try:
+        rendered = bind_sql_template(
+            req.sql_template,
+            {"limit": 10, "year": 2025, "date_from": "2025-01-01", "date_to": "2026-01-01"},
+        )
+        safe_sql = validate_read_only_sql(rendered)
+        df = run_query(safe_sql, desk_ids=user.desk_ids)
+        return dataframe_to_response(df, sql_query=safe_sql)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Test query failed: {exc}") from exc
+
+
+@router.delete("/nlp/cache/{cache_id}")
+def delete_semantic_cache_entry(
+    cache_id: int,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_admin(user)
+    ok = get_semantic_cache().delete_entry(cache_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Cached query entry not found.")
+    return {"deleted": True, "cache_id": cache_id}
 
 
 @router.post("/export/csv")
