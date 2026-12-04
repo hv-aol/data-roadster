@@ -25,7 +25,7 @@ export interface DataFrameResponse {
 
 export interface NLPQueryResponse extends DataFrameResponse {
   answer: string;
-  mode: "external_llm" | "builtin_nlp" | "semantic_cache";
+  mode: "external_llm" | "semantic_cache";
   intent: string;
   confidence_score?: number | null;
   cache_hit?: boolean;

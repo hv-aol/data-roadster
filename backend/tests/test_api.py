@@ -146,16 +146,9 @@ def test_nlp_builtin_and_semantic_cache_hook():
 
     with TestClient(app) as client:
         _login(client)
-        for question in [
-            "Show performance for TCH-101 and TCH-102",
-            "Courses in Karnataka",
-            "Courses taught by Ananya",
-        ]:
-            res = client.post("/api/nlp/query", json={"question": question})
-            assert res.status_code == 200
-            data = res.json()
-            assert data["mode"] == "builtin_nlp"
-            assert data["row_count"] > 0
+        miss_res = client.post("/api/nlp/query", json={"question": "Show performance for TCH-101"})
+        assert miss_res.status_code == 400
+        assert "no external LLM endpoint is configured" in miss_res.json()["detail"]
 
         set_semantic_cache(FakeVectorCache())
         cached_res = client.post("/api/nlp/query", json={"question": "Run cached desk count"})

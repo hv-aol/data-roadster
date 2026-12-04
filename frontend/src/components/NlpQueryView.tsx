@@ -74,7 +74,7 @@ export function NlpQueryView({ llmConfig, onUpdateLlmConfig }: NlpQueryViewProps
               }`}
             >
               <Cpu className="h-3 w-3" />
-              {llmConfig.endpoint.trim() ? "External LLM/SLM Endpoint" : "Built-in NLP Router"}
+              {llmConfig.endpoint.trim() ? "External LLM Endpoint" : "Semantic Cache + Server LLM"}
             </span>
           </div>
 
@@ -122,7 +122,7 @@ export function NlpQueryView({ llmConfig, onUpdateLlmConfig }: NlpQueryViewProps
                 type="password"
                 value={llmConfig.apiKey}
                 onChange={(e) => onUpdateLlmConfig({ ...llmConfig, apiKey: e.target.value })}
-                placeholder="Leave blank to use built-in NLP router"
+                placeholder="Leave blank to use server LLM_API_URL"
                 className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
               />
             </div>
@@ -230,9 +230,7 @@ export function NlpQueryView({ llmConfig, onUpdateLlmConfig }: NlpQueryViewProps
                 <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-medium text-indigo-700 ring-1 ring-indigo-200">
                   {result.mode === "semantic_cache"
                     ? "Semantic Cache"
-                    : result.mode === "external_llm"
-                    ? "External LLM"
-                    : "Built-in NLP"}{" "}
+                    : "External LLM"}{" "}
                   · {result.intent}
                 </span>
                 {result.cache_hit && result.cache_id && (

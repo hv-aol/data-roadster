@@ -56,7 +56,7 @@ class NLPQueryRequest(BaseModel):
 
 class NLPQueryResponse(DataFrameResponse):
     answer: str
-    mode: Literal["external_llm", "builtin_nlp", "semantic_cache"]
+    mode: Literal["external_llm", "semantic_cache"]
     intent: str
     confidence_score: float | None = None
     cache_hit: bool = False
