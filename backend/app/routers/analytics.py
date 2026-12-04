@@ -33,6 +33,14 @@ from ..semantic_cache import bind_sql_template, compute_schema_hash
 
 router = APIRouter(prefix="/api", tags=["analytics"])
 
+_TEST_SAMPLE_PARAMS = {
+    "limit": 10,
+    "year": 2025,
+    "date_from": "2025-01-01",
+    "date_to": "2026-01-01",
+    "teacher_code": "KR0098",
+}
+
 _META_CACHE: dict[tuple[str, bool, tuple[int, ...]], tuple[float, dict[str, Any]]] = {}
 _META_TTL_SECONDS = 600.0
 
@@ -482,10 +490,7 @@ def update_semantic_cache_entry(
     _require_admin(user)
     if req.sql_template is not None:
         try:
-            test_sql = bind_sql_template(
-                req.sql_template,
-                {"limit": 10, "year": 2025, "date_from": "2025-01-01", "date_to": "2026-01-01"},
-            )
+            test_sql = bind_sql_template(req.sql_template, _TEST_SAMPLE_PARAMS)
             validate_read_only_sql(test_sql)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -511,10 +516,7 @@ def test_semantic_cache_sql(
 ) -> DataFrameResponse:
     _require_admin(user)
     try:
-        rendered = bind_sql_template(
-            req.sql_template,
-            {"limit": 10, "year": 2025, "date_from": "2025-01-01", "date_to": "2026-01-01"},
-        )
+        rendered = bind_sql_template(req.sql_template, _TEST_SAMPLE_PARAMS)
         safe_sql = validate_read_only_sql(rendered)
         df = run_query(safe_sql, desk_ids=user.desk_ids)
         return dataframe_to_response(df, sql_query=safe_sql)

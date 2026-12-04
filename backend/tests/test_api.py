@@ -18,6 +18,7 @@ def isolated_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("PGHOST", raising=False)
     monkeypatch.delenv("STAGING_DB_SERVER_IP", raising=False)
+    monkeypatch.delenv("LLM_API_URL", raising=False)
     monkeypatch.setenv("ANALYTICS_DB_PATH", str(db_file))
     monkeypatch.setenv("USERS_DB_PATH", str(users_file))
     reset_connection()
@@ -187,10 +188,24 @@ def test_sql_ast_allowlist_and_semantic_cache_flow(tmp_path: Path, monkeypatch: 
     with pytest.raises(ValueError, match="disallowed"):
         validate_read_only_sql("SELECT * FROM users")
 
-    # 2. Query normalization extracts limit & date slots
+    # 2. Query normalization extracts limit, teacher_code, month_year & date slots
     norm, params = normalize_question("Top 5 teachers in 2025?")
     assert norm == "top {{limit}} teachers in {{year}}"
-    assert params == {"limit": 5, "year": 2025}
+    assert params == {"limit": 5, "year": 2025, "date_from": "2025-01-01", "date_to": "2025-12-31"}
+
+    norm_tc, params_tc = normalize_question("When will teacher KR0098 teach some course?")
+    assert norm_tc == "when will teacher {{teacher_code}} teach some course"
+    assert params_tc == {"teacher_code": "KR0098"}
+
+    norm_my, params_my = normalize_question("list of courses that will happen in bengaluru in dec 2025")
+    assert norm_my == "list of courses that will happen in {{city}} in {{month_year}}"
+    assert params_my == {
+        "year": 2025,
+        "month": 12,
+        "date_from": "2025-12-01",
+        "date_to": "2025-12-31",
+        "city": "Bengaluru",
+    }
 
     # 3. Real SQLiteSemanticCache with offline hash embedder + mocked external LLM retry
     cache_db = tmp_path / "semantic_cache.db"

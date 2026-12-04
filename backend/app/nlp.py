@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import time
 from typing import Any
 
 import httpx
@@ -175,24 +176,51 @@ async def _query_external_llm(
                 {"role": "user", "content": prompt},
             ],
         }
-    elif tenant_id is not None:
-        payload = {"tenantId": tenant_id, "query": prompt, "schema": schema_context, "dialect": dialect}
     else:
+        effective_tenant_id = tenant_id if tenant_id is not None else int(os.environ.get("LLM_TENANT_ID", "201"))
         payload = {
-            "question": prompt,
-            "schema": schema_context,
-            "system_prompt": system_prompt,
-            "dialect": dialect,
-            "model": model,
+            "query": prompt,
+            "tenantId": effective_tenant_id,
         }
 
-    async with httpx.AsyncClient(timeout=25.0) as client:
-        resp = await client.post(endpoint, headers=headers, json=payload)
+    safe_headers = {
+        k: ("Bearer ***" if k.lower() == "authorization" else v)
+        for k, v in headers.items()
+    }
+    logger.info(
+        "LLM request | endpoint=%s | headers=%s | payload=%s",
+        endpoint,
+        json.dumps(safe_headers),
+        json.dumps(payload, default=str),
+    )
+
+    started = time.perf_counter()
+    try:
+        async with httpx.AsyncClient(timeout=25.0) as client:
+            resp = await client.post(endpoint, headers=headers, json=payload)
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        logger.info(
+            "LLM response | endpoint=%s | status=%d | duration_ms=%.1f | body=%s",
+            endpoint,
+            resp.status_code,
+            elapsed_ms,
+            resp.text,
+        )
         resp.raise_for_status()
-        if resp.headers.get("content-type", "").startswith("application/json"):
-            data = resp.json()
-        else:
-            return {"sql": resp.text}
+    except Exception as exc:
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        logger.exception(
+            "LLM request failed | endpoint=%s | duration_ms=%.1f | error=%s",
+            endpoint,
+            elapsed_ms,
+            exc,
+        )
+        raise
+
+    if resp.headers.get("content-type", "").startswith("application/json"):
+        data = resp.json()
+    else:
+        return {"sql": resp.text}
 
     if is_chat_completions and "choices" in data:
         content = data["choices"][0]["message"]["content"]
@@ -203,6 +231,12 @@ async def _query_external_llm(
 
     if "sql" not in data:
         raise ValueError("External LLM/LangChain4j endpoint response must include a 'sql' field.")
+
+    # Unwrap if custom endpoint returned JSON text inside the 'sql' field
+    if isinstance(data.get("sql"), str) and data["sql"].lstrip().startswith("{"):
+        nested = _extract_json_block(data["sql"])
+        if nested and ("sql" in nested or "in_scope" in nested):
+            return nested
     return data
 
 
@@ -283,6 +317,12 @@ async def execute_nlp_query(
                     )
 
                 raw_sql = parsed.sql
+                if raw_sql and not re.match(r"^\s*(```|SELECT|WITH)\b", raw_sql, re.IGNORECASE):
+                    if any(
+                        phrase in raw_sql.lower()
+                        for phrase in ("does not align", "not related", "cannot answer", "out of context", "clarify your request")
+                    ):
+                        raise OutOfContextError(f"Out of context: {raw_sql}")
                 safe_sql = validate_read_only_sql(raw_sql)
                 df = run_query(safe_sql, desk_ids=desk_ids)
                 chart_raw = parsed.suggested_chart
@@ -328,8 +368,8 @@ async def execute_nlp_query(
                 f"Original Question: {question}\n"
                 f"Failed Query Attempt: {raw_sql}\n"
                 f"Error: {last_error}\n"
-                "Constraint: Only use views/columns explicitly listed in the Database Schema above. "
-                "Return valid JSON with 'in_scope': true and a valid read-only SELECT query in 'sql'."
+                "Constraint: Only use views/columns explicitly listed in the Database Schema. "
+                "Return a valid read-only SELECT query."
             )
 
         raise RuntimeError(f"External LLM SQL failed after {MAX_RETRY_COUNT} attempts: {last_error}")

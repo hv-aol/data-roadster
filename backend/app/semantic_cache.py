@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import calendar
 import hashlib
 import json
 import logging
@@ -19,7 +20,7 @@ logger = logging.getLogger("roadster.semantic_cache")
 
 DEFAULT_CACHE_DB_PATH = Path(__file__).resolve().parents[1] / "data" / "semantic_cache.db"
 EMBEDDING_MODEL_NAME = os.environ.get("ROADSTER_EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
-DOMAIN_GATE_THRESHOLD = float(os.environ.get("ROADSTER_DOMAIN_GATE_THRESHOLD", "0.35"))
+DOMAIN_GATE_THRESHOLD = float(os.environ.get("ROADSTER_DOMAIN_GATE_THRESHOLD", "0.65"))
 
 DOMAIN_ANCHORS: tuple[str, ...] = (
     "total events courses registrations participants by desk and apex",
@@ -31,6 +32,17 @@ DOMAIN_ANCHORS: tuple[str, ...] = (
     "course type summary child and teen desk national desk",
     "average participant age gender occupation by course",
     "events in karnataka maharashtra delhi tamil nadu gujarat pune bengaluru",
+)
+
+NEGATIVE_ANCHORS: tuple[str, ...] = (
+    "cook a meal recipe butter food kitchen dinner",
+    "weather forecast temperature rain tomorrow",
+    "write python javascript code poem story essay joke",
+    "employee salary payroll bank account password",
+    "when will the teacher get marry",
+    "marry the actor",
+    "how many childern does this teacher have",
+    "stock market crypto bitcoin sports cricket movie",
 )
 
 
@@ -48,6 +60,39 @@ def compute_schema_hash(schema_context: str) -> str:
     return hashlib.sha256(schema_context.encode("utf-8")).hexdigest()[:16]
 
 
+_MONTH_MAP: dict[str, int] = {
+    "jan": 1, "january": 1,
+    "feb": 2, "february": 2,
+    "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "may": 5,
+    "jun": 6, "june": 6,
+    "jul": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12,
+}
+_MONTH_YEAR_RE = re.compile(
+    r"\b(" + "|".join(_MONTH_MAP.keys()) + r")\s+(20\d{2})\b",
+    re.IGNORECASE,
+)
+
+
+_NON_CITY_WORDS = {
+    "a", "an", "the", "all", "any", "each", "every", "this", "that", "last", "next",
+    "past", "current", "upcoming", "ongoing", "cancelled", "completed", "active",
+    "desk", "desks", "course", "courses", "event", "events", "teacher", "teachers",
+    "participant", "participants", "total", "summary", "details", "detail", "report",
+    "month", "year", "week", "day", "today", "yesterday", "tomorrow",
+}
+_CITY_IN_RE = re.compile(
+    r"\bin\s+([A-Za-z]+(?:\s+(?!in\b|on\b|for\b|from\b|during\b|between\b|with\b|by\b|and\b|or\b)[A-Za-z]+)?)(?=\s+(?:in|on|for|from|during|between|with|by|and|or|\{\{)|[?!.]*$)",
+    re.IGNORECASE,
+)
+
+
 def normalize_question(question: str) -> tuple[str, dict[str, Any]]:
     """Normalize an utterance into a canonical intent string + extracted slot values."""
     text = re.sub(r"\s+", " ", question.strip())
@@ -59,6 +104,14 @@ def normalize_question(question: str) -> tuple[str, dict[str, Any]]:
 
     normalized = re.sub(r"\b(top|first|limit)\s+(\d{1,4})\b", _replace_top, text, count=1, flags=re.IGNORECASE)
 
+    # Extract teacher codes like KR0098, TCH-101, KA1234
+    def _replace_teacher_code(match: re.Match[str]) -> str:
+        code = match.group(1).upper()
+        params["teacher_code"] = code
+        return "{{teacher_code}}"
+
+    normalized = re.sub(r"\b([A-Za-z]{2,5}-?\d{2,6})\b", _replace_teacher_code, normalized, count=1)
+
     date_matches = re.findall(r"\b(\d{4}-\d{2}-\d{2})\b", normalized)
     if len(date_matches) >= 2:
         params["date_from"] = date_matches[0]
@@ -69,14 +122,76 @@ def normalize_question(question: str) -> tuple[str, dict[str, Any]]:
         params["date_from"] = date_matches[0]
         normalized = normalized.replace(date_matches[0], "{{date_from}}", 1)
     else:
-        year_match = re.search(r"\b(20\d{2})\b", normalized)
-        if year_match:
-            year = year_match.group(1)
-            params["year"] = int(year)
-            normalized = normalized.replace(year, "{{year}}", 1)
+        my_match = _MONTH_YEAR_RE.search(normalized)
+        if my_match:
+            month_num = _MONTH_MAP[my_match.group(1).lower()]
+            year_num = int(my_match.group(2))
+            last_day = calendar.monthrange(year_num, month_num)[1]
+            params["year"] = year_num
+            params["month"] = month_num
+            params["date_from"] = f"{year_num:04d}-{month_num:02d}-01"
+            params["date_to"] = f"{year_num:04d}-{month_num:02d}-{last_day:02d}"
+            normalized = _MONTH_YEAR_RE.sub("{{month_year}}", normalized, count=1)
+        else:
+            year_match = re.search(r"\b(20\d{2})\b", normalized)
+            if year_match:
+                year = int(year_match.group(1))
+                params["year"] = year
+                params["date_from"] = f"{year:04d}-01-01"
+                params["date_to"] = f"{year:04d}-12-31"
+                normalized = normalized.replace(year_match.group(1), "{{year}}", 1)
+
+    def _replace_city(match: re.Match[str]) -> str:
+        candidate = match.group(1).strip()
+        words = candidate.lower().split()
+        if not words or any(w in _NON_CITY_WORDS for w in words):
+            return match.group(0)
+        params["city"] = candidate.title()
+        return "in {{city}}"
+
+    normalized = _CITY_IN_RE.sub(_replace_city, normalized, count=1)
 
     normalized = re.sub(r"[?!.]+$", "", normalized).strip().lower()
     return normalized, params
+
+
+def parameterize_sql(sql: str, params: dict[str, Any]) -> str:
+    """Replace extracted literal slot values in SQL with {{placeholder}} tokens."""
+    templated = sql
+    if "teacher_code" in params:
+        code = re.escape(str(params["teacher_code"]))
+        templated = re.sub(rf"'{code}'", "{{teacher_code}}", templated, flags=re.IGNORECASE)
+    if "city" in params:
+        city = re.escape(str(params["city"]))
+        if re.search(rf"'{city}'", templated, flags=re.IGNORECASE):
+            templated = re.sub(rf"'{city}'", "{{city}}", templated, flags=re.IGNORECASE)
+            # Drop redundant event_state filter when event_city/event_district is parameterized
+            if re.search(r"\b(event_city|event_district)\s*=\s*\{\{city\}\}", templated, flags=re.IGNORECASE):
+                templated = re.sub(
+                    r"\bevent_state\s*=\s*'[^']*'\s+AND\s+",
+                    "",
+                    templated,
+                    flags=re.IGNORECASE,
+                )
+                templated = re.sub(
+                    r"\s+AND\s+event_state\s*=\s*'[^']*'",
+                    "",
+                    templated,
+                    flags=re.IGNORECASE,
+                )
+    if "date_from" in params:
+        df = re.escape(str(params["date_from"]))
+        templated = re.sub(rf"'{df}'", "{{date_from}}", templated)
+    if "date_to" in params:
+        dt = re.escape(str(params["date_to"]))
+        templated = re.sub(rf"'{dt}'", "{{date_to}}", templated)
+    if "year" in params:
+        yr = int(params["year"])
+        templated = re.sub(rf"\b{yr}\b(?=\s*(?:[,)\s]|$))", "{{year}}", templated)
+    if "limit" in params:
+        lim = int(params["limit"])
+        templated = re.sub(rf"\bLIMIT\s+{lim}\b", "LIMIT {{limit}}", templated, flags=re.IGNORECASE)
+    return templated
 
 
 def canonicalize_sql(sql: str, dialect: str = "postgres") -> str:
@@ -155,6 +270,7 @@ class SQLiteSemanticCache:
         self._embedder_mode = (embedder_mode or os.environ.get("ROADSTER_EMBEDDER_MODE") or "auto").lower()
         self._embedder: _FastEmbedder | _HashEmbedder | None = None
         self._anchor_matrix: np.ndarray | None = None
+        self._neg_anchor_matrix: np.ndarray | None = None
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
@@ -211,9 +327,13 @@ class SQLiteSemanticCache:
             return True, 1.0
         if self._anchor_matrix is None:
             self._anchor_matrix = embedder.embed(list(DOMAIN_ANCHORS))
+        if self._neg_anchor_matrix is None:
+            self._neg_anchor_matrix = embedder.embed(list(NEGATIVE_ANCHORS))
         q_vec = self._embed_one(question)
-        max_sim = float(np.max(self._anchor_matrix @ q_vec))
-        return max_sim >= DOMAIN_GATE_THRESHOLD, max_sim
+        max_pos = float(np.max(self._anchor_matrix @ q_vec))
+        max_neg = float(np.max(self._neg_anchor_matrix @ q_vec))
+        in_domain = max_pos >= DOMAIN_GATE_THRESHOLD and max_pos > max_neg
+        return in_domain, max_pos
 
     def mark_stale_if_schema_changed(self, current_schema_hash: str) -> int:
         now = datetime.now(timezone.utc).isoformat()
@@ -312,7 +432,8 @@ class SQLiteSemanticCache:
         norm_intent, extracted_params = normalize_question(question)
         final_intent = (intent_template or norm_intent).strip().lower()
         merged_params = {**extracted_params, **(params or {})}
-        final_sql = canonicalize_sql(sql_template or sql)
+        raw_template = sql_template or parameterize_sql(sql, merged_params)
+        final_sql = canonicalize_sql(raw_template)
         vec = self._embed_one(final_intent).astype(np.float32).tobytes()
         now = datetime.now(timezone.utc).isoformat()
 

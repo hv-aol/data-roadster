@@ -15,7 +15,7 @@ const STATUS_BADGE: Record<SemanticCacheEntry["status"], string> = {
   invalid: "bg-rose-50 text-rose-700 ring-1 ring-rose-200",
 };
 
-export function AdminCacheView() {
+export function AdminCacheView({ isActive = true }: { isActive?: boolean }) {
   const [entries, setEntries] = useState<SemanticCacheEntry[]>([]);
   const [schemaHash, setSchemaHash] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -46,8 +46,10 @@ export function AdminCacheView() {
   }, [statusFilter, search]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (isActive) {
+      void load();
+    }
+  }, [load, isActive]);
 
   const startEdit = (entry: SemanticCacheEntry) => {
     setEditingId(entry.id);

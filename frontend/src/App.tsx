@@ -224,7 +224,7 @@ export function App() {
           </div>
           {user.user_name === "admin" && (
             <div className={activeTab === "admin_cache" ? "block" : "hidden"}>
-              <AdminCacheView />
+              <AdminCacheView isActive={activeTab === "admin_cache"} />
             </div>
           )}
         </div>
