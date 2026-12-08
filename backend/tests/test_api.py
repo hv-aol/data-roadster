@@ -93,6 +93,22 @@ def test_teacher_performance_and_csv_export():
             },
         )
         assert csv_res.status_code == 200
+
+        # Verify Teacher Details + TTC journey endpoint
+        det = client.get("/api/reports/teachers/TCH-101/details")
+        assert det.status_code == 200
+        det_data = det.json()
+        assert det_data["personal_details"]["row_count"] == 1
+        assert "teacher_email" in det_data["personal_details"]["columns"]
+        assert "teacher_age" in det_data["personal_details"]["columns"]
+        assert det_data["ttc_journey"]["row_count"] >= 2
+        assert det_data["ttc_journey"]["columns"] == [
+            "teacher_code",
+            "global_teacher_id",
+            "course_type",
+            "ttc_year",
+            "course_type_id",
+        ]
         assert "program_id" in csv_res.text
 
 
@@ -206,6 +222,18 @@ def test_sql_ast_allowlist_and_semantic_cache_flow(tmp_path: Path, monkeypatch: 
         "date_to": "2025-12-31",
         "city": "Bengaluru",
     }
+
+    from app.semantic_cache import _cache_match_covers_question
+    assert _cache_match_covers_question(
+        "list of courses that happened in {{city}} in {{month_year}}",
+        "list of courses that will happen in {{city}} in {{month_year}}",
+        "SELECT course_name, apex_name, event_start_date FROM v_llm_secure_event_summary",
+    )
+    assert not _cache_match_covers_question(
+        "list of courses that happened in {{city}} in {{month_year}}. list number of participants attended in each course",
+        "list of courses that will happen in {{city}} in {{month_year}}",
+        "SELECT course_name, apex_name, event_start_date FROM v_llm_secure_event_summary",
+    )
 
     # 3. Real SQLiteSemanticCache with offline hash embedder + mocked external LLM retry
     cache_db = tmp_path / "semantic_cache.db"

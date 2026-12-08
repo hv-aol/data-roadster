@@ -73,6 +73,11 @@ export interface TeacherReportResponse {
   summary: Record<string, string | number | null>;
 }
 
+export interface TeacherDetailsResponse {
+  personal_details: DataFrameResponse;
+  ttc_journey: DataFrameResponse;
+}
+
 export interface TeacherMeta {
   teacher_code: string;
   teacher_name: string;

@@ -20,11 +20,13 @@ logger = logging.getLogger("roadster.semantic_cache")
 
 DEFAULT_CACHE_DB_PATH = Path(__file__).resolve().parents[1] / "data" / "semantic_cache.db"
 EMBEDDING_MODEL_NAME = os.environ.get("ROADSTER_EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
-DOMAIN_GATE_THRESHOLD = float(os.environ.get("ROADSTER_DOMAIN_GATE_THRESHOLD", "0.65"))
+DOMAIN_GATE_THRESHOLD = float(os.environ.get("ROADSTER_DOMAIN_GATE_THRESHOLD", "0.58"))
 
 DOMAIN_ANCHORS: tuple[str, ...] = (
     "total events courses registrations participants by desk and apex",
+    "list of courses that happened in city month year with number of participants attended",
     "teacher performance courses taught participants attended full time part time",
+    "when will teacher teach upcoming course schedule",
     "upcoming ongoing completed cancelled events by state district city",
     "new participants vs repeat participants monthly registration trend",
     "participant journey history email contact id payment transaction status",
@@ -261,6 +263,27 @@ class _FastEmbedder:
         return arr / norms
 
 
+_METRIC_DIMENSION_KEYWORDS = {
+    "participant", "participants", "attended", "attendance", "registered", "registrations",
+    "new", "repeat", "teacher", "teachers", "instructor", "payment", "transaction",
+    "age", "gender", "occupation", "district", "state", "desk", "apex", "email",
+    "phone", "average", "avg", "count", "sum", "total", "status", "category", "language",
+}
+
+
+def _cache_match_covers_question(new_intent: str, cached_intent: str, cached_sql: str) -> bool:
+    """Reject cache hits when the new question requests extra metrics/columns/clauses."""
+    new_words = re.findall(r"[a-z0-9_]+", new_intent.lower())
+    cached_words = set(re.findall(r"[a-z0-9_]+", cached_intent.lower()))
+    if len(new_words) > max(len(cached_words) * 1.45, len(cached_words) + 4):
+        return False
+    sql_lower = cached_sql.lower()
+    for word in set(new_words):
+        if word in _METRIC_DIMENSION_KEYWORDS and word not in cached_words and word not in sql_lower:
+            return False
+    return True
+
+
 class SQLiteSemanticCache:
     """Lightweight SQLite + numpy vector cache for normalized NLP -> SQL mappings."""
 
@@ -393,7 +416,11 @@ class SQLiteSemanticCache:
         if best_score < threshold:
             return None
 
-        return self._record_hit(valid_rows[best_idx], best_score, extracted_params)
+        best_row = valid_rows[best_idx]
+        if not _cache_match_covers_question(normalized_intent, best_row["normalized_intent"], best_row["sql_template"]):
+            return None
+
+        return self._record_hit(best_row, best_score, extracted_params)
 
     def _record_hit(self, row: sqlite3.Row, score: float, extracted_params: dict[str, Any]) -> SemanticMatch:
         now = datetime.now(timezone.utc).isoformat()

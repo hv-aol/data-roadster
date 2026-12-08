@@ -15,6 +15,17 @@ const STATUS_BADGE: Record<SemanticCacheEntry["status"], string> = {
   invalid: "bg-rose-50 text-rose-700 ring-1 ring-rose-200",
 };
 
+function formatSqlForDisplay(sql: string): string {
+  const trimmed = sql.trim();
+  if (!trimmed) return "";
+  if (trimmed.includes("\n")) return trimmed;
+  return trimmed
+    .replace(/\s+(FROM|WHERE|GROUP BY|HAVING|ORDER BY|LIMIT|UNION ALL|UNION)\b/gi, "\n$1")
+    .replace(/\s+(LEFT OUTER JOIN|RIGHT OUTER JOIN|LEFT JOIN|RIGHT JOIN|INNER JOIN|CROSS JOIN|JOIN)\b/gi, "\n$1")
+    .replace(/\s+(AND|OR)\s+(?![^()]*\))/gi, "\n  $1 ")
+    .replace(/,\s+/g, ",\n  ");
+}
+
 export function AdminCacheView({ isActive = true }: { isActive?: boolean }) {
   const [entries, setEntries] = useState<SemanticCacheEntry[]>([]);
   const [schemaHash, setSchemaHash] = useState("");
@@ -54,7 +65,7 @@ export function AdminCacheView({ isActive = true }: { isActive?: boolean }) {
   const startEdit = (entry: SemanticCacheEntry) => {
     setEditingId(entry.id);
     setDraftIntent(entry.normalized_intent);
-    setDraftSql(entry.sql_template);
+    setDraftSql(formatSqlForDisplay(entry.sql_template));
     setDraftStatus(entry.status);
     setTestResult(null);
     setTestError(null);
@@ -198,8 +209,8 @@ export function AdminCacheView({ isActive = true }: { isActive?: boolean }) {
                 </div>
 
                 {!isEditing ? (
-                  <pre className="mt-2.5 overflow-x-auto rounded-lg bg-slate-900 p-2.5 text-[11px] text-slate-100">
-                    {entry.sql_template}
+                  <pre className="mt-2.5 whitespace-pre-wrap break-words rounded-lg bg-slate-900 p-3 font-mono text-[11px] leading-relaxed text-slate-100">
+                    {formatSqlForDisplay(entry.sql_template)}
                   </pre>
                 ) : (
                   <div className="mt-3 space-y-3 border-t border-slate-100 pt-3">

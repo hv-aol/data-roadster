@@ -153,6 +153,31 @@ export function fetchParticipantJourney(idOrEmail: string): Promise<ParticipantJ
   return req;
 }
 
+export function fetchTeacherDetails(
+  teacherCode: string
+): Promise<import("./types").TeacherDetailsResponse> {
+  const trimmed = teacherCode.trim();
+  const key = `teacher_details:${trimmed.toUpperCase()}`;
+  const cached = REPORT_CACHE.get(key) as import("./types").TeacherDetailsResponse | undefined;
+  if (cached) return Promise.resolve(cached);
+
+  const pending = IN_FLIGHT.get(key) as Promise<import("./types").TeacherDetailsResponse> | undefined;
+  if (pending) return pending;
+
+  const req = requestJson<import("./types").TeacherDetailsResponse>(
+    `/api/reports/teachers/${encodeURIComponent(trimmed)}/details`
+  )
+    .then((res) => {
+      REPORT_CACHE.set(key, res);
+      return res;
+    })
+    .finally(() => {
+      IN_FLIGHT.delete(key);
+    });
+  IN_FLIGHT.set(key, req);
+  return req;
+}
+
 export function runNlpQuery(payload: {
   question: string;
   llm_endpoint?: string | null;

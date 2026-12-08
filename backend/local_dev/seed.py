@@ -121,6 +121,7 @@ def init_and_seed(conn: duckdb.DuckDBPyConnection) -> None:
     ]
     contacts: list[tuple[Any, ...]] = []
     teachers_rows: list[tuple[Any, ...]] = []
+    ttc_rows: list[tuple[Any, ...]] = []
 
     for idx, tname in enumerate(teacher_names, start=1):
         gid = f"CON-TCH-{100 + idx}"
@@ -128,12 +129,15 @@ def init_and_seed(conn: duckdb.DuckDBPyConnection) -> None:
         emp_type = "FullTime" if idx % 3 == 0 else "PartTime"
         loc = locations[idx % len(locations)]
         email = tname.lower().replace(" ", ".") + "@roadster.org"
+        base_ttc_year = str(2018 + (idx % 6))
         contacts.append((
             gid, tname, date(1985, 1, 1) + timedelta(days=idx * 210),
             f"+91-98000{idx:05d}", "F" if idx % 2 == 1 else "M",
             loc[2], loc[1], loc[3], "India", "Educator", email, 30 + (idx % 15), 0,
         ))
-        teachers_rows.append((gid, tcode, emp_type, "Active"))
+        teachers_rows.append((gid, tcode, emp_type, "Active", base_ttc_year))
+        for offset, cmap in enumerate(course_mappings[: 2 + (idx % 3)]):
+            ttc_rows.append((gid, cmap[1], str(int(base_ttc_year) + offset), cmap[0]))
 
     first_names = [
         "Aarav", "Vivaan", "Diya", "Anika", "Ishaan", "Myra", "Kabir", "Saanvi",
@@ -168,7 +172,8 @@ def init_and_seed(conn: duckdb.DuckDBPyConnection) -> None:
         participant_ids_list.append((gid, age_val))
 
     conn.executemany("INSERT INTO contact VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", contacts)
-    conn.executemany("INSERT INTO teacher VALUES (?, ?, ?, ?)", teachers_rows)
+    conn.executemany("INSERT INTO teacher VALUES (?, ?, ?, ?, ?)", teachers_rows)
+    conn.executemany("INSERT INTO teacher_course_type VALUES (?, ?, ?, ?)", ttc_rows)
 
     events_rows: list[tuple[Any, ...]] = []
     ctf_rows: list[tuple[Any, ...]] = []

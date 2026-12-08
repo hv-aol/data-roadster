@@ -26,6 +26,7 @@ from ..schemas import (
     NLPQueryResponse,
     SemanticCacheTestRequest,
     SemanticCacheUpdateRequest,
+    TeacherDetailsResponse,
     TeacherReportRequest,
     TeacherReportResponse,
 )
@@ -260,6 +261,30 @@ def get_teacher_performance(
             "total_participants_attended": total_participants,
             "avg_per_course": avg_per_course,
         },
+    )
+
+
+@router.get("/reports/teachers/{teacher_code}/details", response_model=TeacherDetailsResponse)
+def get_teacher_details(
+    teacher_code: str,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> TeacherDetailsResponse:
+    code = teacher_code.strip()
+    if not code:
+        raise HTTPException(status_code=400, detail="Teacher code is required.")
+
+    details_sql = load_query_file("teacher_details.sql")
+    ttc_sql = load_query_file("teacher_ttc_journey.sql")
+    params = {"teacher_code": code}
+
+    details_df = run_query(details_sql, params, desk_ids=user.desk_ids)
+    if details_df.empty:
+        raise HTTPException(status_code=404, detail=f"Teacher '{code}' not found.")
+
+    ttc_df = run_query(ttc_sql, params, desk_ids=user.desk_ids)
+    return TeacherDetailsResponse(
+        personal_details=dataframe_to_response(details_df, sql_query=details_sql, sql_params=params),
+        ttc_journey=dataframe_to_response(ttc_df, sql_query=ttc_sql, sql_params=params),
     )
 
 

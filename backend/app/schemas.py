@@ -45,6 +45,11 @@ class TeacherReportResponse(BaseModel):
     summary: dict[str, Any]
 
 
+class TeacherDetailsResponse(BaseModel):
+    personal_details: DataFrameResponse
+    ttc_journey: DataFrameResponse
+
+
 class NLPQueryRequest(BaseModel):
     question: str = Field(..., min_length=2)
     llm_endpoint: str | None = None

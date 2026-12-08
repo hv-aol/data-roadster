@@ -177,7 +177,7 @@ async def _query_external_llm(
             ],
         }
     else:
-        effective_tenant_id = tenant_id if tenant_id is not None else int(os.environ.get("LLM_TENANT_ID", "201"))
+        effective_tenant_id = tenant_id if tenant_id is not None else int(os.environ.get("LLM_TENANT_ID", "202"))
         payload = {
             "query": prompt,
             "tenantId": effective_tenant_id,
