@@ -32,8 +32,11 @@ DOMAIN_ANCHORS: tuple[str, ...] = (
     "participant journey history email contact id payment transaction status",
     "top teachers ranked by attendance course count and completion rate",
     "course type summary child and teen desk national desk",
+    "teacher with base city Bengaluru",
+    "teacher with base district Pune",
+    "teacher with base state Uttar pradesh",
     "average participant age gender occupation by course",
-    "events in karnataka maharashtra delhi tamil nadu gujarat pune bengaluru",
+    "events in karnataka maharashtra delhi uttar pradesh bihar tamil nadu gujarat pune bengaluru",
 )
 
 NEGATIVE_ANCHORS: tuple[str, ...] = (
@@ -87,8 +90,26 @@ _NON_CITY_WORDS = {
     "past", "current", "upcoming", "ongoing", "cancelled", "completed", "active",
     "desk", "desks", "course", "courses", "event", "events", "teacher", "teachers",
     "participant", "participants", "total", "summary", "details", "detail", "report",
-    "month", "year", "week", "day", "today", "yesterday", "tomorrow",
+    "month", "year", "week", "day", "today", "yesterday", "tomorrow", "state", "district",
+    "full", "part", "time", "fulltime", "parttime",
 }
+_KNOWN_STATES: tuple[str, ...] = (
+    "andaman and nicobar islands", "andhra pradesh", "arunachal pradesh", "dadra and nagar haveli",
+    "himachal pradesh", "jammu and kashmir", "madhya pradesh", "uttar pradesh", "west bengal",
+    "tamil nadu", "assam", "bihar", "chandigarh", "chhattisgarh", "delhi", "goa", "gujarat",
+    "haryana", "jharkhand", "karnataka", "kerala", "ladakh", "lakshadweep", "maharashtra",
+    "manipur", "meghalaya", "mizoram", "nagaland", "odisha", "puducherry", "punjab",
+    "rajasthan", "sikkim", "telangana", "tripura", "uttarakhand",
+)
+_KNOWN_STATE_RE = re.compile(
+    r"\b(" + "|".join(re.escape(s) for s in sorted(_KNOWN_STATES, key=len, reverse=True)) + r")\b",
+    re.IGNORECASE,
+)
+_STATE_RE = re.compile(
+    r"\bstate\s+(?:of\s+)?([A-Za-z]+(?:\s+(?!in\b|on\b|for\b|from\b|during\b|between\b|with\b|by\b|and\b|or\b)[A-Za-z]+){0,2})(?=\s+(?:in|on|for|from|during|between|with|by|and|or|\{\{)|[?!.]*$)",
+    re.IGNORECASE,
+)
+_EMP_TYPE_RE = re.compile(r"\b(full[\s-]?time|part[\s-]?time)\b", re.IGNORECASE)
 _CITY_IN_RE = re.compile(
     r"\bin\s+([A-Za-z]+(?:\s+(?!in\b|on\b|for\b|from\b|during\b|between\b|with\b|by\b|and\b|or\b)[A-Za-z]+)?)(?=\s+(?:in|on|for|from|during|between|with|by|and|or|\{\{)|[?!.]*$)",
     re.IGNORECASE,
@@ -124,8 +145,19 @@ def normalize_question(question: str) -> tuple[str, dict[str, Any]]:
         params["date_from"] = date_matches[0]
         normalized = normalized.replace(date_matches[0], "{{date_from}}", 1)
     else:
-        my_match = _MONTH_YEAR_RE.search(normalized)
-        if my_match:
+        my_matches = list(_MONTH_YEAR_RE.finditer(normalized))
+        if len(my_matches) >= 2:
+            m1, y1 = _MONTH_MAP[my_matches[0].group(1).lower()], int(my_matches[0].group(2))
+            m2, y2 = _MONTH_MAP[my_matches[1].group(1).lower()], int(my_matches[1].group(2))
+            last_day2 = calendar.monthrange(y2, m2)[1]
+            params["year"] = y1
+            params["month"] = m1
+            params["date_from"] = f"{y1:04d}-{m1:02d}-01"
+            params["date_to"] = f"{y2:04d}-{m2:02d}-{last_day2:02d}"
+            normalized = _MONTH_YEAR_RE.sub("{{month_year}}", normalized, count=1)
+            normalized = _MONTH_YEAR_RE.sub("{{month_year_end}}", normalized, count=1)
+        elif len(my_matches) == 1:
+            my_match = my_matches[0]
             month_num = _MONTH_MAP[my_match.group(1).lower()]
             year_num = int(my_match.group(2))
             last_day = calendar.monthrange(year_num, month_num)[1]
@@ -142,6 +174,27 @@ def normalize_question(question: str) -> tuple[str, dict[str, Any]]:
                 params["date_from"] = f"{year:04d}-01-01"
                 params["date_to"] = f"{year:04d}-12-31"
                 normalized = normalized.replace(year_match.group(1), "{{year}}", 1)
+
+    def _replace_known_state(match: re.Match[str]) -> str:
+        params["state"] = match.group(1).strip().title()
+        return "{{state}}"
+
+    if _KNOWN_STATE_RE.search(normalized):
+        normalized = _KNOWN_STATE_RE.sub(_replace_known_state, normalized, count=1)
+    else:
+        def _replace_state(match: re.Match[str]) -> str:
+            candidate = match.group(1).strip()
+            params["state"] = candidate.title()
+            return "state {{state}}"
+
+        normalized = _STATE_RE.sub(_replace_state, normalized, count=1)
+
+    def _replace_emp(match: re.Match[str]) -> str:
+        raw_emp = re.sub(r"[\s-]+", "", match.group(1).lower())
+        params["employment_type"] = "FullTime" if raw_emp == "fulltime" else "PartTime"
+        return "{{employment_type}}"
+
+    normalized = _EMP_TYPE_RE.sub(_replace_emp, normalized, count=1)
 
     def _replace_city(match: re.Match[str]) -> str:
         candidate = match.group(1).strip()
@@ -163,6 +216,12 @@ def parameterize_sql(sql: str, params: dict[str, Any]) -> str:
     if "teacher_code" in params:
         code = re.escape(str(params["teacher_code"]))
         templated = re.sub(rf"'{code}'", "{{teacher_code}}", templated, flags=re.IGNORECASE)
+    if "state" in params:
+        st = re.escape(str(params["state"]))
+        templated = re.sub(rf"'{st}'", "{{state}}", templated, flags=re.IGNORECASE)
+    if "employment_type" in params:
+        emp = re.escape(str(params["employment_type"]))
+        templated = re.sub(rf"'{emp}'", "{{employment_type}}", templated, flags=re.IGNORECASE)
     if "city" in params:
         city = re.escape(str(params["city"]))
         if re.search(rf"'{city}'", templated, flags=re.IGNORECASE):

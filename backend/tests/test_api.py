@@ -223,6 +223,16 @@ def test_sql_ast_allowlist_and_semantic_cache_flow(tmp_path: Path, monkeypatch: 
         "city": "Bengaluru",
     }
 
+    norm_st, params_st = normalize_question(
+        "list all teachers are based in state uttar pradesh and employment type as full time"
+    )
+    assert norm_st == "list all teachers are based in state {{state}} and employment type as {{employment_type}}"
+    assert params_st == {"state": "Uttar Pradesh", "employment_type": "FullTime"}
+
+    norm_st2, params_st2 = normalize_question("list all Full time teachers in Uttar Pradesh")
+    assert norm_st2 == "list all {{employment_type}} teachers in {{state}}"
+    assert params_st2 == {"state": "Uttar Pradesh", "employment_type": "FullTime"}
+
     from app.semantic_cache import _cache_match_covers_question
     assert _cache_match_covers_question(
         "list of courses that happened in {{city}} in {{month_year}}",
