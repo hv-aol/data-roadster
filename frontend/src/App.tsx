@@ -121,7 +121,7 @@ export function App() {
               <Activity className="h-4 w-4" />
             </div>
             <div>
-              <h1 className="text-sm font-bold tracking-tight text-slate-900">Date Roadster</h1>
+              <h1 className="text-sm font-bold tracking-tight text-slate-900">Data Pulse</h1>
               <p className="text-[11px] text-slate-400">Analytics Portal</p>
             </div>
           </div>

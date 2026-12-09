@@ -21,7 +21,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="Date Roadster Analytics API",
+    title="Data Pulse Analytics API",
     version="0.3.0",
     description="Read-only analytics dashboard backend with SQLite/bcrypt login, desk_id RBAC, 1M-row CSV streaming, and LangChain4j SQL gateway.",
     lifespan=lifespan,

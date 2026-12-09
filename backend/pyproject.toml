@@ -2,7 +2,7 @@
 name = "date-roadster-backend"
 version = "0.1.0"
 description = "Analytics dashboarding backend with DuckDB dummy schema and NLP query gateway"
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.14"
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn>=0.32.0",
@@ -18,6 +18,12 @@ dependencies = [
     "sqlglot>=25.0.0",
     "numpy>=1.26.0",
     "fastembed>=0.4.0",
+    "onnxruntime>=1.19.0,<1.24.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
 ]
 
 [tool.pytest.ini_options]
