@@ -214,13 +214,13 @@ export function App() {
             <OverviewView overview={overview} loading={loading} onNavigate={setActiveTab} />
           </div>
           <div className={activeTab === "teachers" ? "block" : "hidden"}>
-            <TeacherPerformanceView meta={meta} />
+            <TeacherPerformanceView meta={meta} isActive={activeTab === "teachers"} />
           </div>
           <div className={activeTab === "teacher_details" ? "block" : "hidden"}>
             <TeacherDetailsView meta={meta} />
           </div>
           <div className={activeTab === "courses" ? "block" : "hidden"}>
-            <CourseExplorerView meta={meta} />
+            <CourseExplorerView meta={meta} isActive={activeTab === "courses"} />
           </div>
           <div className={activeTab === "participants" ? "block" : "hidden"}>
             <ParticipantJourneyView meta={meta} />

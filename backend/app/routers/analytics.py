@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import concurrent.futures
+import logging
 import time
 from datetime import date
 from typing import Any
@@ -44,7 +46,10 @@ _TEST_SAMPLE_PARAMS = {
 }
 
 _META_CACHE: dict[tuple[str, bool, tuple[int, ...]], tuple[float, dict[str, Any]]] = {}
-_META_TTL_SECONDS = 600.0
+_OVERVIEW_CACHE: dict[tuple[str, tuple[int, ...]], tuple[float, dict[str, Any]]] = {}
+_META_TTL_SECONDS = 900.0
+_OVERVIEW_TTL_SECONDS = 900.0
+_logger = logging.getLogger("roadster.cache")
 
 
 def _desk_filter_sql(desk_ids: list[int]) -> tuple[str, dict[str, Any]]:
@@ -53,9 +58,7 @@ def _desk_filter_sql(desk_ids: list[int]) -> tuple[str, dict[str, Any]]:
     return f"desk_id IN ({placeholders})", params
 
 
-@router.get("/meta")
-def get_metadata(user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, Any]:
-    desk_ids = user.desk_ids
+def _compute_meta(desk_ids: list[int], user_name: str = "system") -> dict[str, Any]:
     staging_enabled = is_staging_mysql_configured()
     cache_key = (get_backend_mode(), staging_enabled, tuple(sorted(desk_ids)))
     now = time.monotonic()
@@ -63,7 +66,7 @@ def get_metadata(user: AuthenticatedUser = Depends(get_current_user)) -> dict[st
     if cached and (now - cached[0]) < _META_TTL_SECONDS:
         return {
             **cached[1],
-            "user": {"user_name": user.user_name, "desk_ids": desk_ids},
+            "user": {"user_name": user_name, "desk_ids": desk_ids},
             "active_desk_ids": desk_ids,
         }
 
@@ -116,7 +119,7 @@ def get_metadata(user: AuthenticatedUser = Depends(get_current_user)) -> dict[st
         "backend_mode": get_backend_mode(),
         "staging_mysql": staging_enabled,
         "read_only": True,
-        "user": {"user_name": user.user_name, "desk_ids": desk_ids},
+        "user": {"user_name": user_name, "desk_ids": desk_ids},
         "active_desk_ids": desk_ids,
         "desks": desks,
         "apex_names": apex_names,
@@ -132,16 +135,31 @@ def get_metadata(user: AuthenticatedUser = Depends(get_current_user)) -> dict[st
     return payload
 
 
-@router.get("/overview")
-def get_overview(user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, Any]:
-    desk_ids = user.desk_ids
-    kpis_df = run_query(load_query_file("overview_kpis.sql"), desk_ids=desk_ids)
-    desk_df = run_query(load_query_file("overview_desk_breakdown.sql"), desk_ids=desk_ids)
-    trend_df = run_query(load_query_file("overview_monthly_trend.sql"), desk_ids=desk_ids)
-    apex_df = run_query(load_query_file("overview_apex_distribution.sql"), desk_ids=desk_ids)
+@router.get("/meta")
+def get_metadata(user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, Any]:
+    return _compute_meta(user.desk_ids, user_name=user.user_name)
+
+
+def _compute_overview(desk_ids: list[int]) -> dict[str, Any]:
+    cache_key = (get_backend_mode(), tuple(sorted(desk_ids)))
+    now = time.monotonic()
+    cached = _OVERVIEW_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < _OVERVIEW_TTL_SECONDS:
+        return cached[1]
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        f_kpis = pool.submit(run_query, load_query_file("overview_kpis.sql"), desk_ids=desk_ids)
+        f_desk = pool.submit(run_query, load_query_file("overview_desk_breakdown.sql"), desk_ids=desk_ids)
+        f_trend = pool.submit(run_query, load_query_file("overview_monthly_trend.sql"), desk_ids=desk_ids)
+        f_apex = pool.submit(run_query, load_query_file("overview_apex_distribution.sql"), desk_ids=desk_ids)
+
+        kpis_df = f_kpis.result()
+        desk_df = f_desk.result()
+        trend_df = f_trend.result()
+        apex_df = f_apex.result()
 
     kpis = dataframe_to_response(kpis_df).rows[0]
-    return {
+    payload = {
         "kpis": kpis,
         "desk_breakdown": dataframe_to_response(
             desk_df,
@@ -171,6 +189,25 @@ def get_overview(user: AuthenticatedUser = Depends(get_current_user)) -> dict[st
             ),
         ).model_dump(),
     }
+    _OVERVIEW_CACHE[cache_key] = (now, payload)
+    return payload
+
+
+@router.get("/overview")
+def get_overview(user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, Any]:
+    return _compute_overview(user.desk_ids)
+
+
+def warm_caches_for_desks(desk_sets: list[list[int]] | None = None) -> None:
+    targets = desk_sets or [[1, 22], [1], [22]]
+    for d_ids in targets:
+        try:
+            _logger.info("Pre-warming meta & overview caches for desk_ids=%s", d_ids)
+            _compute_meta(d_ids)
+            _compute_overview(d_ids)
+            _logger.info("Pre-warmed caches for desk_ids=%s", d_ids)
+        except Exception as exc:
+            _logger.warning("Cache pre-warm failed for desk_ids=%s: %s", d_ids, exc)
 
 
 @router.post("/reports/teachers", response_model=TeacherReportResponse)
