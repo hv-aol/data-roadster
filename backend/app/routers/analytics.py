@@ -47,8 +47,11 @@ _TEST_SAMPLE_PARAMS = {
 
 _META_CACHE: dict[tuple[str, bool, tuple[int, ...]], tuple[float, dict[str, Any]]] = {}
 _OVERVIEW_CACHE: dict[tuple[str, tuple[int, ...]], tuple[float, dict[str, Any]]] = {}
+_TEACHER_REPORT_CACHE: dict[tuple[Any, ...], tuple[float, TeacherReportResponse]] = {}
+_COURSES_REPORT_CACHE: dict[tuple[Any, ...], tuple[float, DataFrameResponse]] = {}
 _META_TTL_SECONDS = 900.0
 _OVERVIEW_TTL_SECONDS = 900.0
+_REPORT_TTL_SECONDS = 900.0
 _logger = logging.getLogger("roadster.cache")
 
 
@@ -198,28 +201,60 @@ def get_overview(user: AuthenticatedUser = Depends(get_current_user)) -> dict[st
     return _compute_overview(user.desk_ids)
 
 
+def _default_one_year_window() -> tuple[date, date]:
+    today = date.today()
+    try:
+        one_year_ago = today.replace(year=today.year - 1)
+    except ValueError:
+        # Handle Feb 29 on leap years
+        one_year_ago = today.replace(year=today.year - 1, day=28)
+    return one_year_ago, today
+
+
 def warm_caches_for_desks(desk_sets: list[list[int]] | None = None) -> None:
     targets = desk_sets or [[1, 22], [1], [22]]
+    default_from, default_to = _default_one_year_window()
     for d_ids in targets:
         try:
-            _logger.info("Pre-warming meta & overview caches for desk_ids=%s", d_ids)
+            _logger.info("Pre-warming caches for desk_ids=%s", d_ids)
             _compute_meta(d_ids)
             _compute_overview(d_ids)
-            _logger.info("Pre-warmed caches for desk_ids=%s", d_ids)
+            _compute_teacher_report(
+                TeacherReportRequest(date_from=default_from, date_to=default_to),
+                d_ids,
+            )
+            _compute_courses_report(
+                desk_ids=d_ids,
+                date_from=default_from,
+                date_to=default_to,
+            )
+            _logger.info("Pre-warmed all caches for desk_ids=%s", d_ids)
         except Exception as exc:
             _logger.warning("Cache pre-warm failed for desk_ids=%s: %s", d_ids, exc)
 
 
-@router.post("/reports/teachers", response_model=TeacherReportResponse)
-def get_teacher_performance(
-    req: TeacherReportRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> TeacherReportResponse:
-    desk_ids = user.desk_ids
+def _compute_teacher_report(req: TeacherReportRequest, desk_ids: list[int]) -> TeacherReportResponse:
+    cleaned_codes = sorted({c.strip().upper() for c in req.teacher_codes if c.strip()})
+    cleaned_cids = sorted({str(cid).strip() for cid in req.course_type_ids if str(cid).strip()})
+    emp_key = (req.employment_type or "all").strip().lower()
+    cache_key = (
+        get_backend_mode(),
+        tuple(sorted(desk_ids)),
+        tuple(cleaned_codes),
+        tuple(cleaned_cids),
+        emp_key,
+        req.desk_id,
+        req.date_from,
+        req.date_to,
+    )
+    now = time.monotonic()
+    cached = _TEACHER_REPORT_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < _REPORT_TTL_SECONDS:
+        return cached[1]
+
     where_clauses: list[str] = ["1=1"]
     params: dict[str, Any] = {}
 
-    cleaned_codes = [c.strip().upper() for c in req.teacher_codes if c.strip()]
     if cleaned_codes:
         placeholders: list[str] = []
         for idx, code in enumerate(cleaned_codes):
@@ -229,7 +264,6 @@ def get_teacher_performance(
         where_clauses.append(f"UPPER(v.teacher_code) IN ({', '.join(placeholders)})")
 
     # Always filter by course_type_id (never name or label)
-    cleaned_cids = [str(cid).strip() for cid in req.course_type_ids if str(cid).strip()]
     if cleaned_cids:
         cid_placeholders: list[str] = []
         for idx, cid in enumerate(cleaned_cids):
@@ -260,8 +294,11 @@ def get_teacher_performance(
     summary_sql = load_query_file("teacher_performance_summary.sql").replace("{{WHERE_CLAUSE}}", where_sql)
     events_sql = load_query_file("teacher_performance_events.sql").replace("{{WHERE_CLAUSE}}", where_sql)
 
-    summary_df = run_query(summary_sql, params, desk_ids=desk_ids)
-    events_df = run_query(events_sql, params, desk_ids=desk_ids)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        f_sum = pool.submit(run_query, summary_sql, params, desk_ids=desk_ids)
+        f_evt = pool.submit(run_query, events_sql, params, desk_ids=desk_ids)
+        summary_df = f_sum.result()
+        events_df = f_evt.result()
 
     total_courses = int(events_df["program_id"].nunique()) if not events_df.empty else 0
     total_participants = int(events_df["participants_attended"].sum()) if not events_df.empty else 0
@@ -290,7 +327,7 @@ def get_teacher_performance(
             title="Participants by Individual Course Event",
         ),
     )
-    return TeacherReportResponse(
+    resp = TeacherReportResponse(
         summary_by_course_type=summary_resp,
         events=events_resp,
         summary={
@@ -300,6 +337,16 @@ def get_teacher_performance(
             "avg_per_course": avg_per_course,
         },
     )
+    _TEACHER_REPORT_CACHE[cache_key] = (now, resp)
+    return resp
+
+
+@router.post("/reports/teachers", response_model=TeacherReportResponse)
+def get_teacher_performance(
+    req: TeacherReportRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> TeacherReportResponse:
+    return _compute_teacher_report(req, user.desk_ids)
 
 
 @router.get("/reports/teachers/{teacher_code}/details", response_model=TeacherDetailsResponse)
@@ -326,19 +373,36 @@ def get_teacher_details(
     )
 
 
-@router.get("/reports/courses", response_model=DataFrameResponse)
-def get_courses_report(
-    apex_name: str | None = Query(default=None),
-    district: str | None = Query(default=None),
-    desk_id: int | None = Query(default=None),
-    course_type_ids: list[str] = Query(default=[]),
-    status: str | None = Query(default=None),
-    date_from: date | None = Query(default=None),
-    date_to: date | None = Query(default=None),
-    search: str | None = Query(default=None),
-    user: AuthenticatedUser = Depends(get_current_user),
+def _compute_courses_report(
+    *,
+    desk_ids: list[int],
+    apex_name: str | None = None,
+    district: str | None = None,
+    desk_id: int | None = None,
+    course_type_ids: list[str] | None = None,
+    status: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    search: str | None = None,
 ) -> DataFrameResponse:
-    desk_ids = user.desk_ids
+    cleaned_cids = sorted({str(cid).strip() for cid in (course_type_ids or []) if str(cid).strip()})
+    cache_key = (
+        get_backend_mode(),
+        tuple(sorted(desk_ids)),
+        apex_name or "",
+        district or "",
+        desk_id,
+        tuple(cleaned_cids),
+        (status or "").lower(),
+        date_from,
+        date_to,
+        (search or "").strip().lower(),
+    )
+    now = time.monotonic()
+    cached = _COURSES_REPORT_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < _REPORT_TTL_SECONDS:
+        return cached[1]
+
     where_clauses: list[str] = ["1=1"]
     params: dict[str, Any] = {}
 
@@ -353,7 +417,6 @@ def get_courses_report(
         params["desk_id"] = desk_id
 
     # Always filter by course_type_id (never name or label)
-    cleaned_cids = [str(cid).strip() for cid in course_type_ids if str(cid).strip()]
     if cleaned_cids:
         cid_placeholders: list[str] = []
         for idx, cid in enumerate(cleaned_cids):
@@ -385,7 +448,7 @@ def get_courses_report(
         "new_participants": int(df["new_participants_count"].sum()) if not df.empty else 0,
         "repeat_participants": int(df["repeat_participants_count"].sum()) if not df.empty else 0,
     }
-    return dataframe_to_response(
+    resp = dataframe_to_response(
         df,
         sql_query=sql,
         sql_params=params,
@@ -396,6 +459,33 @@ def get_courses_report(
             title="New vs Repeat Participants by District",
         ),
         summary=summary,
+    )
+    _COURSES_REPORT_CACHE[cache_key] = (now, resp)
+    return resp
+
+
+@router.get("/reports/courses", response_model=DataFrameResponse)
+def get_courses_report(
+    apex_name: str | None = Query(default=None),
+    district: str | None = Query(default=None),
+    desk_id: int | None = Query(default=None),
+    course_type_ids: list[str] = Query(default=[]),
+    status: str | None = Query(default=None),
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    search: str | None = Query(default=None),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> DataFrameResponse:
+    return _compute_courses_report(
+        desk_ids=user.desk_ids,
+        apex_name=apex_name,
+        district=district,
+        desk_id=desk_id,
+        course_type_ids=course_type_ids,
+        status=status,
+        date_from=date_from,
+        date_to=date_to,
+        search=search,
     )
 
 

@@ -28,37 +28,48 @@ def _execute_mysql(sql: str, params: tuple[Any, ...] | list[Any] | None = None) 
     started = time.perf_counter()
     compact_sql = " ".join(sql.split())
     logger.info("Firing MySQL staging query | host=%s | params=%s | sql=%s", host, params or (), compact_sql)
-    conn = None
-    try:
-        conn = pymysql.connect(
-            host=host,
-            port=port,
-            user=user,
-            password=password,
-            database=database,
-            cursorclass=DictCursor,
-            connect_timeout=10,
-            read_timeout=20,
-        )
-        with conn.cursor() as cur:
-            cur.execute(sql, params or ())
-            rows = list(cur.fetchall())
-    except Exception as exc:
-        elapsed_ms = (time.perf_counter() - started) * 1000
-        logger.exception(
-            "MySQL staging query failed | host=%s | duration_ms=%.1f | error=%s | sql=%s",
-            host,
-            elapsed_ms,
-            exc,
-            compact_sql,
-        )
-        raise
-    finally:
-        if conn is not None:
-            conn.close()
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        conn = None
+        try:
+            conn = pymysql.connect(
+                host=host,
+                port=port,
+                user=user,
+                password=password,
+                database=database,
+                cursorclass=DictCursor,
+                connect_timeout=10,
+                read_timeout=20,
+            )
+            with conn.cursor() as cur:
+                cur.execute(sql, params or ())
+                rows = list(cur.fetchall())
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            logger.info("MySQL staging query completed | rows=%d | duration_ms=%.1f", len(rows), elapsed_ms)
+            return rows
+        except pymysql.err.OperationalError as exc:
+            last_exc = exc
+            if attempt == 0:
+                logger.warning("MySQL staging query transient error (%s); retrying once.", exc)
+                time.sleep(0.5)
+                continue
+        except Exception as exc:
+            last_exc = exc
+            break
+        finally:
+            if conn is not None:
+                conn.close()
+
     elapsed_ms = (time.perf_counter() - started) * 1000
-    logger.info("MySQL staging query completed | rows=%d | duration_ms=%.1f", len(rows), elapsed_ms)
-    return rows
+    logger.exception(
+        "MySQL staging query failed | host=%s | duration_ms=%.1f | error=%s | sql=%s",
+        host,
+        elapsed_ms,
+        last_exc,
+        compact_sql,
+    )
+    raise last_exc  # type: ignore[misc]
 
 
 def read_courses(desk_ids: list[int]) -> list[dict[str, Any]]:

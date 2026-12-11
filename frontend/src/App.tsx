@@ -25,14 +25,14 @@ import type { LlmConfig, MetaResponse, OverviewResponse, UserSession } from "./t
 
 type TabId = "overview" | "teachers" | "teacher_details" | "courses" | "participants" | "nlp" | "admin_cache";
 
-const NAV_ITEMS: { id: TabId; label: string; subtitle: string; icon: typeof BarChart2; adminOnly?: boolean }[] = [
+const NAV_ITEMS: { id: TabId; label: string; subtitle: string; icon: typeof BarChart2; adminOnly?: boolean; experimental?: boolean }[] = [
   { id: "overview", label: "Overview", subtitle: "Organization KPIs", icon: BarChart2 },
   { id: "teachers", label: "Teacher Performance", subtitle: "Codes & Attendance", icon: GraduationCap },
   { id: "teacher_details", label: "Teacher Details", subtitle: "Profile & TTC Journey", icon: UserCheck },
   { id: "courses", label: "Event Explorer", subtitle: "Apex, District & Desk", icon: BookOpen },
   { id: "participants", label: "Participant Journey", subtitle: "Course History", icon: Users },
-  { id: "nlp", label: "Ad-Hoc AI & Graphs", subtitle: "LLM + Semantic Cache", icon: Sparkles },
-  { id: "admin_cache", label: "Semantic Cache", subtitle: "Query Library & Review", icon: DatabaseZap },
+  { id: "nlp", label: "Ad-Hoc AI & Graphs", subtitle: "LLM + Semantic Cache", icon: Sparkles, experimental: true },
+  { id: "admin_cache", label: "Semantic Cache", subtitle: "Query Library & Review", icon: DatabaseZap, experimental: true },
 ];
 
 export function App() {
@@ -143,8 +143,15 @@ export function App() {
                 }`}
               >
                 <Icon className={`h-4 w-4 shrink-0 ${active ? "text-indigo-600" : "text-slate-400"}`} />
-                <div>
-                  <p className="text-xs font-semibold leading-none">{item.label}</p>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <p className="text-xs font-semibold leading-none">{item.label}</p>
+                    {item.experimental && (
+                      <span className="rounded-full bg-amber-50 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-amber-700 ring-1 ring-amber-200">
+                        Experimental
+                      </span>
+                    )}
+                  </div>
                   <p className="mt-1 hidden text-[10px] text-slate-400 lg:block">{item.subtitle}</p>
                 </div>
               </button>
