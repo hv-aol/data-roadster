@@ -25,11 +25,31 @@ export interface DataFrameResponse {
 
 export interface NLPQueryResponse extends DataFrameResponse {
   answer: string;
-  mode: "external_llm" | "builtin_nlp" | "semantic_cache";
+  mode: "external_llm" | "semantic_cache";
   intent: string;
   confidence_score?: number | null;
   cache_hit?: boolean;
+  cache_id?: number | null;
   retries_used?: number;
+}
+
+export interface SemanticCacheEntry {
+  id: number;
+  normalized_intent: string;
+  sample_question: string;
+  sql_template: string;
+  params: Record<string, unknown>;
+  intent_label: string;
+  answer_template?: string | null;
+  schema_hash: string;
+  status: "active" | "pending_review" | "stale" | "flagged" | "invalid";
+  hit_count: number;
+  last_confidence?: number | null;
+  created_by: string;
+  review_note?: string | null;
+  flagged_by?: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface UserSession {
@@ -53,6 +73,11 @@ export interface TeacherReportResponse {
   summary_by_course_type: DataFrameResponse;
   events: DataFrameResponse;
   summary: Record<string, string | number | null>;
+}
+
+export interface TeacherDetailsResponse {
+  personal_details: DataFrameResponse;
+  ttc_journey: DataFrameResponse;
 }
 
 export interface TeacherMeta {

@@ -35,7 +35,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
             <Activity className="h-5 w-5" />
           </div>
           <div>
-            <h1 className="text-lg font-bold tracking-tight text-slate-900">Date Roadster</h1>
+            <h1 className="text-lg font-bold tracking-tight text-slate-900">Data Pulse</h1>
             <p className="text-xs text-slate-500">Internal Analytics Portal</p>
           </div>
         </div>

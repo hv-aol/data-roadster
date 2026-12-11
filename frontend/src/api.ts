@@ -153,16 +153,89 @@ export function fetchParticipantJourney(idOrEmail: string): Promise<ParticipantJ
   return req;
 }
 
+export function fetchTeacherDetails(
+  teacherCode: string
+): Promise<import("./types").TeacherDetailsResponse> {
+  const trimmed = teacherCode.trim();
+  const key = `teacher_details:${trimmed.toUpperCase()}`;
+  const cached = REPORT_CACHE.get(key) as import("./types").TeacherDetailsResponse | undefined;
+  if (cached) return Promise.resolve(cached);
+
+  const pending = IN_FLIGHT.get(key) as Promise<import("./types").TeacherDetailsResponse> | undefined;
+  if (pending) return pending;
+
+  const req = requestJson<import("./types").TeacherDetailsResponse>(
+    `/api/reports/teachers/${encodeURIComponent(trimmed)}/details`
+  )
+    .then((res) => {
+      REPORT_CACHE.set(key, res);
+      return res;
+    })
+    .finally(() => {
+      IN_FLIGHT.delete(key);
+    });
+  IN_FLIGHT.set(key, req);
+  return req;
+}
+
 export function runNlpQuery(payload: {
   question: string;
   llm_endpoint?: string | null;
   llm_api_key?: string | null;
   llm_model?: string | null;
+  force_refresh?: boolean;
 }): Promise<NLPQueryResponse> {
   return requestJson<NLPQueryResponse>("/api/nlp/query", {
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export function flagSemanticCache(
+  cacheId: number,
+  note?: string
+): Promise<{ status: string; cache_id: number; review_note?: string | null }> {
+  return requestJson(`/api/nlp/cache/${cacheId}/flag`, {
+    method: "POST",
+    body: JSON.stringify(note ? { note } : {}),
+  });
+}
+
+export function fetchSemanticCache(params?: {
+  status?: string;
+  search?: string;
+}): Promise<{ current_schema_hash: string; entries: import("./types").SemanticCacheEntry[] }> {
+  const qs = new URLSearchParams();
+  if (params?.status && params.status !== "all") qs.set("status", params.status);
+  if (params?.search) qs.set("search", params.search);
+  const query = qs.toString();
+  return requestJson(`/api/nlp/cache${query ? `?${query}` : ""}`);
+}
+
+export function updateSemanticCache(
+  cacheId: number,
+  payload: {
+    normalized_intent?: string;
+    sql_template?: string;
+    answer_template?: string;
+    status?: "active" | "pending_review" | "stale" | "flagged" | "invalid";
+  }
+): Promise<{ entry: import("./types").SemanticCacheEntry }> {
+  return requestJson(`/api/nlp/cache/${cacheId}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function testSemanticCacheSql(sql_template: string): Promise<import("./types").DataFrameResponse> {
+  return requestJson("/api/nlp/cache/test", {
+    method: "POST",
+    body: JSON.stringify({ sql_template }),
+  });
+}
+
+export function deleteSemanticCache(cacheId: number): Promise<{ deleted: boolean; cache_id: number }> {
+  return requestJson(`/api/nlp/cache/${cacheId}`, { method: "DELETE" });
 }
 
 export async function downloadFullCsv(

@@ -28,22 +28,34 @@ def _execute_mysql(sql: str, params: tuple[Any, ...] | list[Any] | None = None) 
     started = time.perf_counter()
     compact_sql = " ".join(sql.split())
     logger.info("Firing MySQL staging query | host=%s | params=%s | sql=%s", host, params or (), compact_sql)
-    conn = pymysql.connect(
-        host=host,
-        port=port,
-        user=user,
-        password=password,
-        database=database,
-        cursorclass=DictCursor,
-        connect_timeout=10,
-        read_timeout=20,
-    )
+    conn = None
     try:
+        conn = pymysql.connect(
+            host=host,
+            port=port,
+            user=user,
+            password=password,
+            database=database,
+            cursorclass=DictCursor,
+            connect_timeout=10,
+            read_timeout=20,
+        )
         with conn.cursor() as cur:
             cur.execute(sql, params or ())
             rows = list(cur.fetchall())
+    except Exception as exc:
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        logger.exception(
+            "MySQL staging query failed | host=%s | duration_ms=%.1f | error=%s | sql=%s",
+            host,
+            elapsed_ms,
+            exc,
+            compact_sql,
+        )
+        raise
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
     elapsed_ms = (time.perf_counter() - started) * 1000
     logger.info("MySQL staging query completed | rows=%d | duration_ms=%.1f", len(rows), elapsed_ms)
     return rows

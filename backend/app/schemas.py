@@ -45,21 +45,43 @@ class TeacherReportResponse(BaseModel):
     summary: dict[str, Any]
 
 
+class TeacherDetailsResponse(BaseModel):
+    personal_details: DataFrameResponse
+    ttc_journey: DataFrameResponse
+
+
 class NLPQueryRequest(BaseModel):
     question: str = Field(..., min_length=2)
     llm_endpoint: str | None = None
     llm_api_key: str | None = None
     llm_model: str | None = None
     tenant_id: int | None = None
+    force_refresh: bool = False
 
 
 class NLPQueryResponse(DataFrameResponse):
     answer: str
-    mode: Literal["external_llm", "builtin_nlp", "semantic_cache"]
+    mode: Literal["external_llm", "semantic_cache"]
     intent: str
     confidence_score: float | None = None
     cache_hit: bool = False
+    cache_id: int | None = None
     retries_used: int = 0
+
+
+class SemanticCacheUpdateRequest(BaseModel):
+    normalized_intent: str | None = None
+    sql_template: str | None = None
+    answer_template: str | None = None
+    status: Literal["active", "pending_review", "stale", "flagged", "invalid"] | None = None
+
+
+class SemanticCacheFlagRequest(BaseModel):
+    note: str | None = None
+
+
+class SemanticCacheTestRequest(BaseModel):
+    sql_template: str = Field(..., min_length=6)
 
 
 class LoginRequest(BaseModel):

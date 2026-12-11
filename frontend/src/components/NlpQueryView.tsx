@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight, Cpu, History, Send, Settings2, Sparkles, X } from "lucide-react";
-import { runNlpQuery } from "../api";
+import { ChevronDown, ChevronRight, Cpu, Flag, History, Send, Settings2, Sparkles, X } from "lucide-react";
+import { flagSemanticCache, runNlpQuery } from "../api";
 import type { LlmConfig, NLPQueryResponse } from "../types";
 import { DataTable } from "./DataTable";
 import { GraphStudio } from "./GraphStudio";
@@ -26,7 +26,7 @@ export function NlpQueryView({ llmConfig, onUpdateLlmConfig }: NlpQueryViewProps
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const executeQuestion = async (overrideQ?: string) => {
+  const executeQuestion = async (overrideQ?: string, forceRefresh = false) => {
     const q = (overrideQ ?? question).trim();
     if (q.length < 2) {
       setError("Please enter at least 2 characters for your question.");
@@ -40,6 +40,7 @@ export function NlpQueryView({ llmConfig, onUpdateLlmConfig }: NlpQueryViewProps
         llm_endpoint: llmConfig.endpoint.trim() || null,
         llm_api_key: llmConfig.apiKey.trim() || null,
         llm_model: llmConfig.model.trim() || null,
+        force_refresh: forceRefresh,
       });
       setResult(res);
       setHistory((prev) => [q, ...prev.filter((item) => item !== q)].slice(0, 6));
@@ -48,6 +49,12 @@ export function NlpQueryView({ llmConfig, onUpdateLlmConfig }: NlpQueryViewProps
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleFlagAndRegenerate = async () => {
+    if (!result?.cache_id) return;
+    await flagSemanticCache(result.cache_id).catch(() => undefined);
+    await executeQuestion(question, true);
   };
 
   return (
@@ -67,7 +74,7 @@ export function NlpQueryView({ llmConfig, onUpdateLlmConfig }: NlpQueryViewProps
               }`}
             >
               <Cpu className="h-3 w-3" />
-              {llmConfig.endpoint.trim() ? "External LLM/SLM Endpoint" : "Built-in NLP Router"}
+              {llmConfig.endpoint.trim() ? "External LLM Endpoint" : "Semantic Cache + Server LLM"}
             </span>
           </div>
 
@@ -115,7 +122,7 @@ export function NlpQueryView({ llmConfig, onUpdateLlmConfig }: NlpQueryViewProps
                 type="password"
                 value={llmConfig.apiKey}
                 onChange={(e) => onUpdateLlmConfig({ ...llmConfig, apiKey: e.target.value })}
-                placeholder="Leave blank to use built-in NLP router"
+                placeholder="Leave blank to use server LLM_API_URL"
                 className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
               />
             </div>
@@ -223,11 +230,21 @@ export function NlpQueryView({ llmConfig, onUpdateLlmConfig }: NlpQueryViewProps
                 <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-medium text-indigo-700 ring-1 ring-indigo-200">
                   {result.mode === "semantic_cache"
                     ? "Semantic Cache"
-                    : result.mode === "external_llm"
-                    ? "External LLM"
-                    : "Built-in NLP"}{" "}
+                    : "External LLM"}{" "}
                   · {result.intent}
                 </span>
+                {result.cache_hit && result.cache_id && (
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void handleFlagAndRegenerate()}
+                    title="Flag this cached match as inaccurate and regenerate via LLM"
+                    className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                  >
+                    <Flag className="h-3 w-3" />
+                    Flag & Regenerate
+                  </button>
+                )}
               </div>
             </div>
 

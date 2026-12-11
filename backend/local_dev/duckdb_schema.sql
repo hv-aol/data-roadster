@@ -41,7 +41,15 @@ CREATE TABLE IF NOT EXISTS teacher (
     global_teacher_id VARCHAR PRIMARY KEY,
     teacher_code VARCHAR,
     "full_time/part_time" VARCHAR,
-    "active/inactive" VARCHAR
+    "active/inactive" VARCHAR,
+    ttc_year VARCHAR
+);
+
+CREATE TABLE IF NOT EXISTS teacher_course_type (
+    global_teacher_id VARCHAR,
+    course_type VARCHAR,
+    ttc_year VARCHAR,
+    course_type_id VARCHAR
 );
 
 CREATE TABLE IF NOT EXISTS contact (
@@ -227,6 +235,7 @@ SELECT
     t.teacher_code AS teacher_id,
     t.teacher_code,
     REPLACE(t."full_time/part_time", ' ', '') AS "full_time/part_time",
+    t.ttc_year,
     t."active/inactive",
     c.name AS teacher_name,
     c.email AS teacher_email,
