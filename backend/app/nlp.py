@@ -348,6 +348,7 @@ async def execute_nlp_query(
                     sql_template=parsed.sql_template,
                     params=parsed.params,
                     created_by=user_name,
+                    status="active" if user_name == "admin" else "pending_review",
                 )
                 return NLPQueryResponse(
                     **base.model_dump(),

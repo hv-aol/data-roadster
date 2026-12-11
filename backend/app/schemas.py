@@ -73,7 +73,11 @@ class SemanticCacheUpdateRequest(BaseModel):
     normalized_intent: str | None = None
     sql_template: str | None = None
     answer_template: str | None = None
-    status: Literal["active", "stale", "flagged", "invalid"] | None = None
+    status: Literal["active", "pending_review", "stale", "flagged", "invalid"] | None = None
+
+
+class SemanticCacheFlagRequest(BaseModel):
+    note: str | None = None
 
 
 class SemanticCacheTestRequest(BaseModel):

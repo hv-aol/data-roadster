@@ -334,7 +334,25 @@ def test_sql_ast_allowlist_and_semantic_cache_flow(tmp_path: Path, monkeypatch: 
         deleted = client.delete(f"/api/nlp/cache/{entry_id}")
         assert deleted.status_code == 200
 
-        # Non-admin user cannot access admin cache endpoints
+        # Non-admin user: LLM query saves as pending_review (not served by cache until admin approves)
         _login(client, "ct_analyst", "ct123")
-        forbidden = client.get("/api/nlp/cache")
-        assert forbidden.status_code == 403
+        analyst_res = client.post(
+            "/api/nlp/query",
+            json={"question": "Top 5 desks by events", "llm_endpoint": "http://mock.local/llm"},
+        )
+        assert analyst_res.status_code == 200
+        pending_id = analyst_res.json()["cache_id"]
+        assert pending_id is not None
+
+        # Non-admin can view cache & suggest review, but gets 403 on edit/test/delete
+        listed_user = client.get("/api/nlp/cache")
+        assert listed_user.status_code == 200
+        assert listed_user.json()["entries"][0]["status"] == "pending_review"
+
+        suggested = client.post(f"/api/nlp/cache/{pending_id}/flag", json={"note": "Check desk filter"})
+        assert suggested.status_code == 200
+        assert suggested.json()["review_note"] == "Check desk filter"
+
+        assert client.put(f"/api/nlp/cache/{pending_id}", json={"status": "active"}).status_code == 403
+        assert client.post("/api/nlp/cache/test", json={"sql_template": "SELECT 1 FROM v_llm_secure_event_summary"}).status_code == 403
+        assert client.delete(f"/api/nlp/cache/{pending_id}").status_code == 403

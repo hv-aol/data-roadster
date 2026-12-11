@@ -32,7 +32,7 @@ const NAV_ITEMS: { id: TabId; label: string; subtitle: string; icon: typeof BarC
   { id: "courses", label: "Event Explorer", subtitle: "Apex, District & Desk", icon: BookOpen },
   { id: "participants", label: "Participant Journey", subtitle: "Course History", icon: Users },
   { id: "nlp", label: "Ad-Hoc AI & Graphs", subtitle: "LLM + Semantic Cache", icon: Sparkles },
-  { id: "admin_cache", label: "Semantic Cache", subtitle: "Admin Cache Manager", icon: DatabaseZap, adminOnly: true },
+  { id: "admin_cache", label: "Semantic Cache", subtitle: "Query Library & Review", icon: DatabaseZap },
 ];
 
 export function App() {
@@ -228,11 +228,9 @@ export function App() {
           <div className={activeTab === "nlp" ? "block" : "hidden"}>
             <NlpQueryView llmConfig={llmConfig} onUpdateLlmConfig={setLlmConfig} />
           </div>
-          {user.user_name === "admin" && (
-            <div className={activeTab === "admin_cache" ? "block" : "hidden"}>
-              <AdminCacheView isActive={activeTab === "admin_cache"} />
-            </div>
-          )}
+          <div className={activeTab === "admin_cache" ? "block" : "hidden"}>
+            <AdminCacheView isActive={activeTab === "admin_cache"} isAdmin={user.user_name === "admin"} />
+          </div>
         </div>
       </main>
     </div>

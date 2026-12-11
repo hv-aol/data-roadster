@@ -377,12 +377,19 @@ class SQLiteSemanticCache:
                     hit_count INTEGER NOT NULL DEFAULT 0,
                     last_confidence REAL,
                     created_by TEXT NOT NULL DEFAULT 'system',
+                    review_note TEXT,
+                    flagged_by TEXT,
                     embedding BLOB NOT NULL,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 )
                 """
             )
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(semantic_cache)").fetchall()}
+            if "review_note" not in cols:
+                conn.execute("ALTER TABLE semantic_cache ADD COLUMN review_note TEXT")
+            if "flagged_by" not in cols:
+                conn.execute("ALTER TABLE semantic_cache ADD COLUMN flagged_by TEXT")
             conn.commit()
 
     def _get_embedder(self) -> _FastEmbedder | _HashEmbedder:
@@ -514,6 +521,7 @@ class SQLiteSemanticCache:
         sql_template: str | None = None,
         params: dict[str, Any] | None = None,
         created_by: str = "system",
+        status: str = "active",
     ) -> int:
         norm_intent, extracted_params = normalize_question(question)
         final_intent = (intent_template or norm_intent).strip().lower()
@@ -531,7 +539,7 @@ class SQLiteSemanticCache:
                     intent_label, answer_template, schema_hash, status, hit_count,
                     last_confidence, created_by, embedding, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 0, 1.0, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1.0, ?, ?, ?, ?)
                 ON CONFLICT(normalized_intent) DO UPDATE SET
                     sample_question = excluded.sample_question,
                     sql_template = excluded.sql_template,
@@ -539,7 +547,7 @@ class SQLiteSemanticCache:
                     intent_label = excluded.intent_label,
                     answer_template = excluded.answer_template,
                     schema_hash = excluded.schema_hash,
-                    status = 'active',
+                    status = excluded.status,
                     embedding = excluded.embedding,
                     updated_at = excluded.updated_at
                 """,
@@ -551,6 +559,7 @@ class SQLiteSemanticCache:
                     intent,
                     answer,
                     schema_hash,
+                    status,
                     created_by,
                     vec,
                     now,
@@ -580,7 +589,7 @@ class SQLiteSemanticCache:
                 f"""
                 SELECT id, normalized_intent, sample_question, sql_template, params_json,
                        intent_label, answer_template, schema_hash, status, hit_count,
-                       last_confidence, created_by, created_at, updated_at
+                       last_confidence, created_by, review_note, flagged_by, created_at, updated_at
                 FROM semantic_cache
                 {where}
                 ORDER BY updated_at DESC, id DESC
@@ -601,6 +610,8 @@ class SQLiteSemanticCache:
                 "hit_count": int(r["hit_count"]),
                 "last_confidence": r["last_confidence"],
                 "created_by": r["created_by"],
+                "review_note": r["review_note"],
+                "flagged_by": r["flagged_by"],
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
             }
@@ -633,25 +644,54 @@ class SQLiteSemanticCache:
                 else existing["embedding"]
             )
             now = datetime.now(timezone.utc).isoformat()
+            clear_review = next_status == "active"
             conn.execute(
                 """
                 UPDATE semantic_cache
                 SET normalized_intent = ?, sql_template = ?, answer_template = ?,
-                    status = ?, schema_hash = ?, embedding = ?, updated_at = ?
+                    status = ?, schema_hash = ?, embedding = ?,
+                    review_note = CASE WHEN ? THEN NULL ELSE review_note END,
+                    flagged_by = CASE WHEN ? THEN NULL ELSE flagged_by END,
+                    updated_at = ?
                 WHERE id = ?
                 """,
-                (next_intent, next_sql, next_answer, next_status, next_hash, next_vec, now, cache_id),
+                (
+                    next_intent,
+                    next_sql,
+                    next_answer,
+                    next_status,
+                    next_hash,
+                    next_vec,
+                    clear_review,
+                    clear_review,
+                    now,
+                    cache_id,
+                ),
             )
             conn.commit()
         entries = [e for e in self.list_entries() if e["id"] == cache_id]
         return entries[0] if entries else None
 
-    def set_status(self, cache_id: int, status: str) -> bool:
+    def set_status(
+        self,
+        cache_id: int,
+        status: str,
+        *,
+        review_note: str | None = None,
+        flagged_by: str | None = None,
+    ) -> bool:
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
             cur = conn.execute(
-                "UPDATE semantic_cache SET status = ?, updated_at = ? WHERE id = ?",
-                (status, now, cache_id),
+                """
+                UPDATE semantic_cache
+                SET status = ?,
+                    review_note = COALESCE(?, review_note),
+                    flagged_by = COALESCE(?, flagged_by),
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (status, review_note, flagged_by, now, cache_id),
             )
             conn.commit()
             return bool(cur.rowcount)

@@ -4,7 +4,7 @@ import time
 from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from ..auth import AuthenticatedUser, get_current_user
@@ -24,6 +24,7 @@ from ..schemas import (
     DataFrameResponse,
     NLPQueryRequest,
     NLPQueryResponse,
+    SemanticCacheFlagRequest,
     SemanticCacheTestRequest,
     SemanticCacheUpdateRequest,
     TeacherDetailsResponse,
@@ -486,12 +487,19 @@ def _require_admin(user: AuthenticatedUser) -> None:
 @router.post("/nlp/cache/{cache_id}/flag")
 def flag_semantic_cache_entry(
     cache_id: int,
+    req: SemanticCacheFlagRequest | None = Body(default=None),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
-    ok = get_semantic_cache().set_status(cache_id, "flagged")
+    note = req.note.strip() if req and req.note else None
+    ok = get_semantic_cache().set_status(
+        cache_id,
+        "flagged",
+        review_note=note,
+        flagged_by=user.user_name,
+    )
     if not ok:
         raise HTTPException(status_code=404, detail="Cached query entry not found.")
-    return {"status": "flagged", "cache_id": cache_id}
+    return {"status": "flagged", "cache_id": cache_id, "review_note": note}
 
 
 @router.get("/nlp/cache")
@@ -500,7 +508,6 @@ def list_semantic_cache(
     search: str | None = Query(default=None),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _require_admin(user)
     schema_hash = compute_schema_hash(get_live_schema_context())
     entries = get_semantic_cache().list_entries(status=status, search=search)
     return {"current_schema_hash": schema_hash, "entries": entries}

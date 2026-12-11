@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { Check, DatabaseZap, Play, RefreshCw, Search, Trash2 } from "lucide-react";
+import { Check, DatabaseZap, Flag, Play, RefreshCw, Search, Trash2 } from "lucide-react";
 import {
   deleteSemanticCache,
   fetchSemanticCache,
+  flagSemanticCache,
   testSemanticCacheSql,
   updateSemanticCache,
 } from "../api";
@@ -10,6 +11,7 @@ import type { DataFrameResponse, SemanticCacheEntry } from "../types";
 
 const STATUS_BADGE: Record<SemanticCacheEntry["status"], string> = {
   active: "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200",
+  pending_review: "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200",
   flagged: "bg-amber-50 text-amber-700 ring-1 ring-amber-200",
   stale: "bg-slate-100 text-slate-600 ring-1 ring-slate-200",
   invalid: "bg-rose-50 text-rose-700 ring-1 ring-rose-200",
@@ -26,7 +28,13 @@ function formatSqlForDisplay(sql: string): string {
     .replace(/,\s+/g, ",\n  ");
 }
 
-export function AdminCacheView({ isActive = true }: { isActive?: boolean }) {
+export function AdminCacheView({
+  isActive = true,
+  isAdmin = false,
+}: {
+  isActive?: boolean;
+  isAdmin?: boolean;
+}) {
   const [entries, setEntries] = useState<SemanticCacheEntry[]>([]);
   const [schemaHash, setSchemaHash] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -41,6 +49,8 @@ export function AdminCacheView({ isActive = true }: { isActive?: boolean }) {
   const [testResult, setTestResult] = useState<DataFrameResponse | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [reviewingId, setReviewingId] = useState<number | null>(null);
+  const [reviewNote, setReviewNote] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -106,6 +116,18 @@ export function AdminCacheView({ isActive = true }: { isActive?: boolean }) {
     await load();
   };
 
+  const handleApprove = async (id: number) => {
+    await updateSemanticCache(id, { status: "active" });
+    await load();
+  };
+
+  const handleSuggestReview = async (id: number) => {
+    await flagSemanticCache(id, reviewNote.trim() || undefined);
+    setReviewingId(null);
+    setReviewNote("");
+    await load();
+  };
+
   return (
     <div className="space-y-5">
       <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
@@ -139,6 +161,7 @@ export function AdminCacheView({ isActive = true }: { isActive?: boolean }) {
             >
               <option value="all">All statuses</option>
               <option value="active">Active</option>
+              <option value="pending_review">Pending Review</option>
               <option value="flagged">Flagged</option>
               <option value="stale">Stale</option>
               <option value="invalid">Invalid</option>
@@ -188,7 +211,17 @@ export function AdminCacheView({ isActive = true }: { isActive?: boolean }) {
                   </div>
 
                   <div className="flex items-center gap-1.5">
-                    {!isEditing && (
+                    {isAdmin && (entry.status === "pending_review" || entry.status === "flagged") && !isEditing && (
+                      <button
+                        type="button"
+                        onClick={() => void handleApprove(entry.id)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700"
+                      >
+                        <Check className="h-3 w-3" />
+                        Approve
+                      </button>
+                    )}
+                    {isAdmin && !isEditing && (
                       <button
                         type="button"
                         onClick={() => startEdit(entry)}
@@ -197,16 +230,56 @@ export function AdminCacheView({ isActive = true }: { isActive?: boolean }) {
                         Edit / Test
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => void handleDelete(entry.id)}
-                      title="Delete entry"
-                      className="rounded-lg border border-rose-200 p-1.5 text-rose-600 hover:bg-rose-50"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDelete(entry.id)}
+                        title="Delete entry"
+                        className="rounded-lg border border-rose-200 p-1.5 text-rose-600 hover:bg-rose-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    {!isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReviewingId(reviewingId === entry.id ? null : entry.id);
+                          setReviewNote(entry.review_note || "");
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-100"
+                      >
+                        <Flag className="h-3 w-3" />
+                        Suggest Review
+                      </button>
+                    )}
                   </div>
                 </div>
+
+                {entry.review_note && (
+                  <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-900">
+                    Review note{entry.flagged_by ? ` (${entry.flagged_by})` : ""}: {entry.review_note}
+                  </div>
+                )}
+
+                {reviewingId === entry.id && !isAdmin && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                    <input
+                      type="text"
+                      value={reviewNote}
+                      onChange={(e) => setReviewNote(e.target.value)}
+                      placeholder="Describe what should be updated in this query..."
+                      className="min-w-[220px] flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleSuggestReview(entry.id)}
+                      className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+                    >
+                      Submit Note
+                    </button>
+                  </div>
+                )}
 
                 {!isEditing ? (
                   <pre className="mt-2.5 whitespace-pre-wrap break-words rounded-lg bg-slate-900 p-3 font-mono text-[11px] leading-relaxed text-slate-100">
@@ -234,6 +307,7 @@ export function AdminCacheView({ isActive = true }: { isActive?: boolean }) {
                           className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900"
                         >
                           <option value="active">active</option>
+                          <option value="pending_review">pending_review</option>
                           <option value="flagged">flagged</option>
                           <option value="stale">stale</option>
                           <option value="invalid">invalid</option>

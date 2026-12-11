@@ -191,8 +191,14 @@ export function runNlpQuery(payload: {
   });
 }
 
-export function flagSemanticCache(cacheId: number): Promise<{ status: string; cache_id: number }> {
-  return requestJson(`/api/nlp/cache/${cacheId}/flag`, { method: "POST" });
+export function flagSemanticCache(
+  cacheId: number,
+  note?: string
+): Promise<{ status: string; cache_id: number; review_note?: string | null }> {
+  return requestJson(`/api/nlp/cache/${cacheId}/flag`, {
+    method: "POST",
+    body: JSON.stringify(note ? { note } : {}),
+  });
 }
 
 export function fetchSemanticCache(params?: {
@@ -212,7 +218,7 @@ export function updateSemanticCache(
     normalized_intent?: string;
     sql_template?: string;
     answer_template?: string;
-    status?: "active" | "stale" | "flagged" | "invalid";
+    status?: "active" | "pending_review" | "stale" | "flagged" | "invalid";
   }
 ): Promise<{ entry: import("./types").SemanticCacheEntry }> {
   return requestJson(`/api/nlp/cache/${cacheId}`, {

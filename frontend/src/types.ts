@@ -42,10 +42,12 @@ export interface SemanticCacheEntry {
   intent_label: string;
   answer_template?: string | null;
   schema_hash: string;
-  status: "active" | "stale" | "flagged" | "invalid";
+  status: "active" | "pending_review" | "stale" | "flagged" | "invalid";
   hit_count: number;
   last_confidence?: number | null;
   created_by: string;
+  review_note?: string | null;
+  flagged_by?: string | null;
   created_at: string;
   updated_at: string;
 }
