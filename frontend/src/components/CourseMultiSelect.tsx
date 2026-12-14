@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Search, X } from "lucide-react";
-import type { CourseOption } from "../types";
+import type { CourseOption, CourseSubGroup } from "../types";
 
 interface CourseMultiSelectProps {
   courses: CourseOption[];
   selectedIds: string[];
   onChange: (ids: string[]) => void;
   label?: string;
+  subGroups?: CourseSubGroup[];
 }
 
 export function CourseMultiSelect({
@@ -14,6 +15,7 @@ export function CourseMultiSelect({
   selectedIds,
   onChange,
   label = "Courses",
+  subGroups = [],
 }: CourseMultiSelectProps) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -48,6 +50,18 @@ export function CourseMultiSelect({
   }, [courses, search]);
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  // Groups the user ticked; the reports get all their course ids (as a set, no repeats).
+  const [pickedGroups, setPickedGroups] = useState<string[]>([]);
+  useEffect(() => {
+    if (selectedIds.length === 0) setPickedGroups([]); // "Clear all" / X also clears the ticks
+  }, [selectedIds]);
+
+  const toggleGroup = (code: string) => {
+    const next = pickedGroups.includes(code) ? pickedGroups.filter((c) => c !== code) : [...pickedGroups, code];
+    setPickedGroups(next);
+    onChange(Array.from(new Set(subGroups.filter((g) => next.includes(g.code)).flatMap((g) => g.course_type_ids))));
+  };
 
   const toggleId = (id: string) => {
     if (selectedSet.has(id)) {
@@ -136,7 +150,18 @@ export function CourseMultiSelect({
           </div>
 
           <div className="max-h-60 space-y-0.5 overflow-y-auto pr-1">
-            {filtered.length === 0 ? (
+            {subGroups.length > 0 ? (
+              subGroups.map((g) => (
+                <label key={g.code} className="flex items-center gap-2 px-2 py-1.5 text-xs text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={pickedGroups.includes(g.code)}
+                    onChange={() => toggleGroup(g.code)}
+                  />
+                  {g.name}
+                </label>
+              ))
+            ) : filtered.length === 0 ? (
               <p className="py-4 text-center text-xs text-slate-400">No matching courses.</p>
             ) : (
               filtered.map((course) => {

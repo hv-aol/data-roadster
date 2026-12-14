@@ -100,6 +100,12 @@ export interface ParticipantSummary {
   latest_course_date?: string | null;
 }
 
+export interface CourseSubGroup {
+  code: string;
+  name: string;
+  course_type_ids: string[];
+}
+
 export interface MetaResponse {
   backend_mode: "postgres" | "duckdb";
   read_only: boolean;
@@ -109,6 +115,7 @@ export interface MetaResponse {
   apex_names: string[];
   districts: string[];
   courses: CourseOption[];
+  course_sub_groups?: CourseSubGroup[];
   statuses: string[];
   employment_types: string[];
   teachers: TeacherMeta[];

@@ -176,6 +176,7 @@ export function CourseExplorerView({ meta, isActive = true }: CourseExplorerView
           <div>
             <CourseMultiSelect
               courses={meta?.courses ?? []}
+              subGroups={meta?.course_sub_groups ?? []}
               selectedIds={selectedCourseIds}
               onChange={setSelectedCourseIds}
               label="Courses (by ID)"

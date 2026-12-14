@@ -103,6 +103,28 @@ def _compute_meta(desk_ids: list[int], user_name: str = "system") -> dict[str, A
     courses = read_courses(desk_ids)
     apex_names = read_apex(desk_ids)
 
+    # Sub-groups with their course ids, from public.course_type_sub_group
+    course_sub_groups: list[dict[str, Any]] = []
+    try:
+        sub_group_df = run_query(
+            """
+            SELECT sub_group_code, sub_group_name, course_type_id
+            FROM public.course_type_sub_group
+            ORDER BY sub_group_code, course_type_id
+            """,
+            desk_ids=desk_ids,
+        )
+        by_code: dict[str, dict[str, Any]] = {}
+        for row in sub_group_df.to_dict(orient="records"):
+            group = by_code.setdefault(
+                str(row["sub_group_code"]),
+                {"code": str(row["sub_group_code"]), "name": str(row["sub_group_name"]), "course_type_ids": []},
+            )
+            group["course_type_ids"].append(str(row["course_type_id"]))
+        course_sub_groups = list(by_code.values())
+    except Exception:
+        logging.getLogger(__name__).warning("course_type_sub_group not readable; course filter shows courses only", exc_info=True)
+
     teachers_df = run_query(
         """
         SELECT
@@ -128,6 +150,7 @@ def _compute_meta(desk_ids: list[int], user_name: str = "system") -> dict[str, A
         "apex_names": apex_names,
         "districts": sorted(district_set),
         "courses": courses,
+        "course_sub_groups": course_sub_groups,
         "statuses": sorted(status_set),
         "employment_types": ["FullTime", "PartTime"],
         "teachers": teachers_df.to_dict(orient="records"),
