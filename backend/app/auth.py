@@ -14,6 +14,8 @@ from pathlib import Path
 import bcrypt
 from fastapi import HTTPException, Request, status
 
+from .db import current_user_var
+
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_USERS_DB = BACKEND_DIR / "data" / "users.db"
 DEFAULT_SECRET_FILE = BACKEND_DIR / "data" / ".auth_secret"
@@ -21,11 +23,15 @@ SESSION_COOKIE_NAME = "roadster_session"
 TOKEN_TTL_SECONDS = 60 * 60 * 12  # 12 hours
 
 
+VALID_ROLES = ("admin", "power_user", "user")
+
+
 @dataclass(frozen=True)
 class AuthenticatedUser:
     user_name: str
     desk_ids: list[int]
     desk_ids_str: str
+    role: str = "user"
 
 
 def get_users_db_path() -> Path:
@@ -75,28 +81,35 @@ def init_users_db(*, seed_defaults: bool = True) -> None:
                 user_name TEXT UNIQUE NOT NULL,
                 enc_password TEXT NOT NULL,
                 desk_ids TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'user',
                 active INTEGER DEFAULT 1
             )
             """
         )
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "role" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+            conn.execute("UPDATE users SET role = 'admin' WHERE user_name = 'admin'")
         if seed_defaults:
             count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
             if count == 0:
                 defaults = [
-                    ("admin", "admin123", "1,22"),
-                    ("ct_analyst", "ct123", "1"),
-                    ("national_analyst", "nat123", "22"),
+                    ("admin", "admin123", "1,22", "admin"),
+                    ("ct_analyst", "ct123", "1", "user"),
+                    ("national_analyst", "nat123", "22", "user"),
                 ]
-                for uname, pw, desks in defaults:
+                for uname, pw, desks, role in defaults:
                     hashed = bcrypt.hashpw(pw.encode("utf-8"), bcrypt.gensalt(rounds=10)).decode("utf-8")
                     conn.execute(
-                        "INSERT INTO users (user_name, enc_password, desk_ids, active) VALUES (?, ?, ?, 1)",
-                        (uname, hashed, desks),
+                        "INSERT INTO users (user_name, enc_password, desk_ids, role, active) VALUES (?, ?, ?, ?, 1)",
+                        (uname, hashed, desks, role),
                     )
         conn.commit()
 
 
-def register_user(user_name: str, plain_password: str, desk_ids: str) -> bool:
+def register_user(user_name: str, plain_password: str, desk_ids: str, role: str = "user") -> bool:
+    if role not in VALID_ROLES:
+        raise ValueError(f"Invalid role '{role}'. Must be one of: {', '.join(VALID_ROLES)}.")
     init_users_db(seed_defaults=False)
     hashed = bcrypt.hashpw(plain_password.encode("utf-8"), bcrypt.gensalt(rounds=12)).decode("utf-8")
     with _connect_users_db() as conn:
@@ -104,18 +117,28 @@ def register_user(user_name: str, plain_password: str, desk_ids: str) -> bool:
         if existing:
             return False
         conn.execute(
-            "INSERT INTO users (user_name, enc_password, desk_ids, active) VALUES (?, ?, ?, 1)",
-            (user_name, hashed, desk_ids),
+            "INSERT INTO users (user_name, enc_password, desk_ids, role, active) VALUES (?, ?, ?, ?, 1)",
+            (user_name, hashed, desk_ids, role),
         )
         conn.commit()
     return True
+
+
+def update_user_role(user_name: str, role: str) -> bool:
+    if role not in VALID_ROLES:
+        raise ValueError(f"Invalid role '{role}'. Must be one of: {', '.join(VALID_ROLES)}.")
+    init_users_db(seed_defaults=False)
+    with _connect_users_db() as conn:
+        cur = conn.execute("UPDATE users SET role = ? WHERE user_name = ?", (role, user_name))
+        conn.commit()
+        return cur.rowcount > 0
 
 
 def verify_user_credentials(user_name: str, plain_password: str) -> AuthenticatedUser | None:
     init_users_db()
     with _connect_users_db() as conn:
         row = conn.execute(
-            "SELECT user_name, enc_password, desk_ids FROM users WHERE user_name = ? AND active = 1",
+            "SELECT user_name, enc_password, desk_ids, role FROM users WHERE user_name = ? AND active = 1",
             (user_name.strip(),),
         ).fetchone()
     if not row:
@@ -124,10 +147,14 @@ def verify_user_credentials(user_name: str, plain_password: str) -> Authenticate
     if not bcrypt.checkpw(plain_password.encode("utf-8"), stored_hash):
         return None
     parsed = _parse_desk_csv(str(row["desk_ids"]))
+    role = str(row["role"] or "user")
+    if role not in VALID_ROLES:
+        role = "admin" if str(row["user_name"]) == "admin" else "user"
     return AuthenticatedUser(
         user_name=str(row["user_name"]),
         desk_ids=parsed,
         desk_ids_str=",".join(str(d) for d in parsed),
+        role=role,
     )
 
 
@@ -135,6 +162,7 @@ def create_session_token(user: AuthenticatedUser) -> str:
     payload = {
         "sub": user.user_name,
         "desk_ids": user.desk_ids,
+        "role": user.role,
         "exp": int(time.time()) + TOKEN_TTL_SECONDS,
     }
     raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
@@ -161,10 +189,15 @@ def decode_session_token(token: str) -> AuthenticatedUser:
         raise ValueError("Session expired.")
 
     desk_ids = [int(d) for d in payload.get("desk_ids", [])] or [-1]
+    sub = str(payload["sub"])
+    role = str(payload.get("role") or ("admin" if sub == "admin" else "user"))
+    if role not in VALID_ROLES:
+        role = "user"
     return AuthenticatedUser(
-        user_name=str(payload["sub"]),
+        user_name=sub,
         desk_ids=desk_ids,
         desk_ids_str=",".join(str(d) for d in desk_ids),
+        role=role,
     )
 
 
@@ -183,7 +216,9 @@ def get_current_user(request: Request) -> AuthenticatedUser:
         )
 
     try:
-        return decode_session_token(token)
+        user = decode_session_token(token)
+        current_user_var.set(user.user_name)
+        return user
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

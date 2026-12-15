@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+from contextvars import ContextVar
 import csv
 import io
 import logging
 import math
 import os
 import re
+import textwrap
 import time
+import uuid
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -19,6 +22,7 @@ from .schemas import ChartSuggestion, DataFrameResponse
 from .secrets import resolve_db_password
 
 logger = logging.getLogger("roadster.db")
+current_user_var: ContextVar[str] = ContextVar("roadster_user", default="system")
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 QUERIES_DIR = Path(__file__).resolve().parent / "queries"
@@ -106,6 +110,11 @@ def reset_connection() -> None:
         reset_duckdb_connection()
 
 
+def format_sql_for_log(sql: str) -> str:
+    """Normalize leading indentation while preserving multi-line SQL formatting."""
+    return textwrap.dedent(sql).strip()
+
+
 def run_query(
     sql: str,
     params: dict[str, Any] | None = None,
@@ -114,12 +123,21 @@ def run_query(
 ) -> pd.DataFrame:
     mode = get_backend_mode()
     started = time.perf_counter()
+    active_user = current_user_var.get()
+    qid = uuid.uuid4().hex[:8]
     if mode == "postgres":
         conninfo, kwargs = _get_postgres_conninfo()
         desk_str = ",".join(str(d) for d in (desk_ids if desk_ids is not None else parse_desk_ids()))
         pg_sql = _bind_named_params(sql, "postgres")
-        compact_sql = " ".join(pg_sql.split())
-        logger.info("Firing PostgreSQL query | desk_ids=[%s] | params=%s | sql=%s", desk_str, params or {}, compact_sql)
+        formatted_sql = format_sql_for_log(pg_sql)
+        logger.info(
+            "Firing PostgreSQL query | qid=%s | user=%s | desk_ids=[%s] | params=%s | sql=\n%s",
+            qid,
+            active_user,
+            desk_str,
+            params or {},
+            formatted_sql,
+        )
         try:
             with psycopg.connect(conninfo, **kwargs) as conn:
                 conn.read_only = True
@@ -132,36 +150,40 @@ def run_query(
         except Exception as exc:
             elapsed_ms = (time.perf_counter() - started) * 1000
             logger.exception(
-                "PostgreSQL query failed | duration_ms=%.1f | desk_ids=[%s] | error=%s | sql=%s",
+                "PostgreSQL query failed | qid=%s | user=%s | duration_ms=%.1f | desk_ids=[%s] | error=%s | sql=\n%s",
+                qid,
+                active_user,
                 elapsed_ms,
                 desk_str,
                 exc,
-                compact_sql,
+                formatted_sql,
             )
             raise
         elapsed_ms = (time.perf_counter() - started) * 1000
-        logger.info("PostgreSQL query completed | rows=%d | duration_ms=%.1f", len(rows), elapsed_ms)
+        logger.info("PostgreSQL query completed | qid=%s | user=%s | rows=%d | duration_ms=%.1f", qid, active_user, len(rows), elapsed_ms)
         return pd.DataFrame(rows, columns=cols)
 
     from local_dev.seed import run_duckdb_query
 
     duck_sql = _bind_named_params(sql, "duckdb")
-    compact_sql = " ".join(duck_sql.split())
-    logger.info("Firing DuckDB query | desk_ids=%s | params=%s | sql=%s", desk_ids, params or {}, compact_sql)
+    formatted_sql = format_sql_for_log(duck_sql)
+    logger.info("Firing DuckDB query | qid=%s | user=%s | desk_ids=%s | params=%s | sql=\n%s", qid, active_user, desk_ids, params or {}, formatted_sql)
     try:
         df = run_duckdb_query(duck_sql, params)
     except Exception as exc:
         elapsed_ms = (time.perf_counter() - started) * 1000
         logger.exception(
-            "DuckDB query failed | duration_ms=%.1f | desk_ids=%s | error=%s | sql=%s",
+            "DuckDB query failed | qid=%s | user=%s | duration_ms=%.1f | desk_ids=%s | error=%s | sql=\n%s",
+            qid,
+            active_user,
             elapsed_ms,
             desk_ids,
             exc,
-            compact_sql,
+            formatted_sql,
         )
         raise
     elapsed_ms = (time.perf_counter() - started) * 1000
-    logger.info("DuckDB query completed | rows=%d | duration_ms=%.1f", len(df), elapsed_ms)
+    logger.info("DuckDB query completed | qid=%s | user=%s | rows=%d | duration_ms=%.1f", qid, active_user, len(df), elapsed_ms)
     return df
 
 
@@ -250,10 +272,11 @@ def get_live_schema_context() -> str:
     objects = [
         "v_llm_secure_event_summary",
         "v_llm_secure_teacher_performance",
+        "v_llm_secure_mv_teacher_eligibility",
+        "v_llm_secure_mv_teacher_course_last_taught",
         "v_llm_participant_registrations",
         "view_teacher",
         "llm_course_id_mapping",
-        "temp_course_id_mapping",
     ]
     lines: list[str] = ["PostgreSQL / Analytics Views & Tables:"]
     placeholders = ", ".join(f"'{obj}'" for obj in objects)

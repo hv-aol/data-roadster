@@ -27,6 +27,7 @@ DOMAIN_ANCHORS: tuple[str, ...] = (
     "list of courses that happened in city month year with number of participants attended",
     "teacher performance courses taught participants attended full time part time",
     "when will teacher teach upcoming course schedule",
+    "eligible teachers who have not taught course in last months inactive teachers",
     "upcoming ongoing completed cancelled events by state district city",
     "new participants vs repeat participants monthly registration trend",
     "participant journey history email contact id payment transaction status",
@@ -327,6 +328,7 @@ _METRIC_DIMENSION_KEYWORDS = {
     "new", "repeat", "teacher", "teachers", "instructor", "payment", "transaction",
     "age", "gender", "occupation", "district", "state", "desk", "apex", "email",
     "phone", "average", "avg", "count", "sum", "total", "status", "category", "language",
+    "eligible", "inactive", "never", "untaught",
 }
 
 

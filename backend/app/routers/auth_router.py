@@ -32,7 +32,7 @@ def login(req: LoginRequest, response: Response) -> dict[str, object]:
         max_age=TOKEN_TTL_SECONDS,
     )
     return {
-        "user": UserResponse(user_name=user.user_name, desk_ids=user.desk_ids).model_dump(),
+        "user": UserResponse(user_name=user.user_name, desk_ids=user.desk_ids, role=user.role).model_dump(),
         "token": token,
     }
 
@@ -45,4 +45,4 @@ def logout(response: Response) -> dict[str, str]:
 
 @router.get("/me", response_model=UserResponse)
 def me(user: AuthenticatedUser = Depends(get_current_user)) -> UserResponse:
-    return UserResponse(user_name=user.user_name, desk_ids=user.desk_ids)
+    return UserResponse(user_name=user.user_name, desk_ids=user.desk_ids, role=user.role)

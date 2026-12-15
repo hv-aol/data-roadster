@@ -3,12 +3,13 @@ from __future__ import annotations
 import logging
 import os
 import time
+import uuid
 from typing import Any
 
 import pymysql
 from pymysql.cursors import DictCursor
 
-from .db import run_query
+from .db import current_user_var, format_sql_for_log, get_backend_mode, run_query
 from .secrets import resolve_staging_db_password
 
 logger = logging.getLogger("roadster.mysql")
@@ -26,39 +27,54 @@ def _execute_mysql(sql: str, params: tuple[Any, ...] | list[Any] | None = None) 
     password = resolve_staging_db_password()
 
     started = time.perf_counter()
-    compact_sql = " ".join(sql.split())
-    logger.info("Firing MySQL staging query | host=%s | params=%s | sql=%s", host, params or (), compact_sql)
-    conn = None
-    try:
-        conn = pymysql.connect(
-            host=host,
-            port=port,
-            user=user,
-            password=password,
-            database=database,
-            cursorclass=DictCursor,
-            connect_timeout=10,
-            read_timeout=20,
-        )
-        with conn.cursor() as cur:
-            cur.execute(sql, params or ())
-            rows = list(cur.fetchall())
-    except Exception as exc:
-        elapsed_ms = (time.perf_counter() - started) * 1000
-        logger.exception(
-            "MySQL staging query failed | host=%s | duration_ms=%.1f | error=%s | sql=%s",
-            host,
-            elapsed_ms,
-            exc,
-            compact_sql,
-        )
-        raise
-    finally:
-        if conn is not None:
-            conn.close()
+    formatted_sql = format_sql_for_log(sql)
+    active_user = current_user_var.get()
+    qid = uuid.uuid4().hex[:8]
+    logger.info("Firing MySQL staging query | qid=%s | user=%s | host=%s | params=%s | sql=\n%s", qid, active_user, host, params or (), formatted_sql)
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        conn = None
+        try:
+            conn = pymysql.connect(
+                host=host,
+                port=port,
+                user=user,
+                password=password,
+                database=database,
+                cursorclass=DictCursor,
+                connect_timeout=10,
+                read_timeout=20,
+            )
+            with conn.cursor() as cur:
+                cur.execute(sql, params or ())
+                rows = list(cur.fetchall())
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            logger.info("MySQL staging query completed | qid=%s | user=%s | rows=%d | duration_ms=%.1f", qid, active_user, len(rows), elapsed_ms)
+            return rows
+        except pymysql.err.OperationalError as exc:
+            last_exc = exc
+            if attempt == 0:
+                logger.warning("MySQL staging query transient error | qid=%s (%s); retrying once.", qid, exc)
+                time.sleep(0.5)
+                continue
+        except Exception as exc:
+            last_exc = exc
+            break
+        finally:
+            if conn is not None:
+                conn.close()
+
     elapsed_ms = (time.perf_counter() - started) * 1000
-    logger.info("MySQL staging query completed | rows=%d | duration_ms=%.1f", len(rows), elapsed_ms)
-    return rows
+    logger.exception(
+        "MySQL staging query failed | qid=%s | user=%s | host=%s | duration_ms=%.1f | error=%s | sql=\n%s",
+        qid,
+        active_user,
+        host,
+        elapsed_ms,
+        last_exc,
+        formatted_sql,
+    )
+    raise last_exc  # type: ignore[misc]
 
 
 def read_courses(desk_ids: list[int]) -> list[dict[str, Any]]:
@@ -81,35 +97,56 @@ def read_courses(desk_ids: list[int]) -> list[dict[str, Any]]:
           AND cov.value = s.course_type_id
         ORDER BY desk_id, course_name
         """
-        rows = _execute_mysql(sql, desk_ids)
-        return [
-            {
-                "course_type_id": str(r["course_type_id"]),
-                "course_name": str(r["course_name"]),
-                "course_label": str(r.get("course_label") or r["course_name"]),
-                "desk_id": int(r["desk_id"]),
-            }
-            for r in rows
-        ]
+        try:
+            rows = _execute_mysql(sql, desk_ids)
+            return [
+                {
+                    "course_type_id": str(r["course_type_id"]),
+                    "course_name": str(r["course_name"]),
+                    "course_label": str(r.get("course_label") or r["course_name"]),
+                    "desk_id": int(r["desk_id"]),
+                }
+                for r in rows
+            ]
+        except Exception as exc:
+            logger.warning("Staging MySQL read_courses failed (%s); falling back to llm_course_id_mapping.", exc)
 
-    # Local dev / test fallback when Staging MySQL is not configured
+    # Postgres llm_course_id_mapping / local DuckDB fallback
     placeholders = ", ".join(f":d_{i}" for i in range(len(desk_ids)))
     params = {f"d_{i}": d for i, d in enumerate(desk_ids)}
-    df = run_query(
-        f"""
-        SELECT DISTINCT
-            course_type_id,
-            COALESCE(course_name, course_label, course_type_id) AS course_name,
-            COALESCE(course_label, course_name, course_type_id) AS course_label,
-            desk_id
-        FROM v_llm_secure_event_summary
-        WHERE course_type_id IS NOT NULL
-          AND desk_id IN ({placeholders})
-        ORDER BY desk_id, course_name
-        """,
-        params,
-        desk_ids=desk_ids,
-    )
+    if get_backend_mode() == "postgres":
+        df = run_query(
+            f"""
+            SELECT DISTINCT
+                course_type_id,
+                COALESCE(course_name, label, course_type_id::text) AS course_name,
+                COALESCE(label, course_name, course_type_id::text) AS course_label,
+                desk_id
+            FROM llm_course_id_mapping
+            WHERE course_type_id IS NOT NULL
+              AND desk_id IN ({placeholders})
+              AND COALESCE(is_active, 1) = 1
+            ORDER BY desk_id, course_name
+            """,
+            params,
+            desk_ids=desk_ids,
+        )
+    else:
+        df = run_query(
+            f"""
+            SELECT DISTINCT
+                course_type_id,
+                COALESCE(course_name, course_label, course_type_id) AS course_name,
+                COALESCE(course_label, course_name, course_type_id) AS course_label,
+                desk_id
+            FROM v_llm_secure_event_summary
+            WHERE course_type_id IS NOT NULL
+              AND desk_id IN ({placeholders})
+            ORDER BY desk_id, course_name
+            """,
+            params,
+            desk_ids=desk_ids,
+        )
     return [
         {
             "course_type_id": str(r["course_type_id"]),

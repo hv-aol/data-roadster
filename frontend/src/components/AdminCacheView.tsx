@@ -135,6 +135,9 @@ export function AdminCacheView({
           <div className="flex items-center gap-2">
             <DatabaseZap className="h-4 w-4 text-indigo-600" />
             <h3 className="text-sm font-semibold text-slate-900">Semantic Cache Manager</h3>
+            <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-700 ring-1 ring-amber-200">
+              Experimental
+            </span>
             {schemaHash && (
               <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[10px] text-slate-500">
                 schema:{schemaHash}

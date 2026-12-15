@@ -10,9 +10,12 @@ CREATE TABLE IF NOT EXISTS temp_course_id_mapping (
 );
 
 CREATE TABLE IF NOT EXISTS llm_course_id_mapping (
-    course_type_id VARCHAR PRIMARY KEY,
+    course_type_id VARCHAR,
     course_name VARCHAR,
-    label VARCHAR
+    label VARCHAR,
+    desk_id INTEGER,
+    is_active INTEGER DEFAULT 1,
+    PRIMARY KEY (course_type_id, desk_id)
 );
 
 CREATE TABLE IF NOT EXISTS event (
@@ -48,6 +51,9 @@ CREATE TABLE IF NOT EXISTS teacher (
 CREATE TABLE IF NOT EXISTS teacher_course_type (
     global_teacher_id VARCHAR,
     course_type VARCHAR,
+    course_type_name VARCHAR,
+    teaching_status VARCHAR DEFAULT 'Active',
+    is_deleted_prod INTEGER DEFAULT 0,
     ttc_year VARCHAR,
     course_type_id VARCHAR
 );
@@ -177,6 +183,19 @@ WHERE (ctf.is_deleted_prod = 0 OR ctf.is_deleted_prod IS NULL)
 CREATE OR REPLACE VIEW v_llm_secure_teacher_performance AS
 SELECT * FROM v_llm_teacher_performance;
 
+CREATE OR REPLACE VIEW mv_teacher_course_last_taught AS
+SELECT
+    ctf.global_teacher_id,
+    CAST(e.course_type AS VARCHAR) AS course_type_id,
+    e.course_desk_id AS desk_id,
+    MAX(e.course_event_start_date) AS last_taught_date
+FROM course_teacher_fact ctf
+JOIN event e ON ctf.global_event_id = e.global_event_id
+WHERE (ctf.is_deleted_prod = 0 OR ctf.is_deleted_prod IS NULL)
+  AND (e.is_deleted_prod = 0 OR e.is_deleted_prod IS NULL)
+  AND COALESCE(e.event_status, 'Not Cancelled') != 'Cancelled'
+GROUP BY ctf.global_teacher_id, CAST(e.course_type AS VARCHAR), e.course_desk_id;
+
 CREATE OR REPLACE VIEW v_llm_participant_registrations AS
 SELECT
     prf.global_participant_id,
@@ -250,3 +269,37 @@ SELECT
 FROM teacher t
 JOIN contact c ON t.global_teacher_id = c.global_contact_id
 WHERE t.teacher_code IS NOT NULL;
+
+CREATE OR REPLACE VIEW mv_teacher_eligibility AS
+SELECT
+    vt.global_teacher_id,
+    vt.teacher_code,
+    vt.teacher_name,
+    vt."full_time/part_time" AS employment_type,
+    vt."active/inactive" AS teacher_status,
+    vt.teacher_city,
+    vt.teacher_district,
+    vt.teacher_state,
+    vt.teacher_apex,
+    vt.teacher_email,
+    vt.teacher_phone,
+    CAST(tct.course_type_id AS VARCHAR) AS course_type_id,
+    COALESCE(cm.course_name, tct.course_type_name, tct.course_type) AS course_name,
+    cm.label AS course_label,
+    cm.desk_id
+FROM view_teacher vt
+JOIN teacher_course_type tct
+  ON vt.global_teacher_id = tct.global_teacher_id
+JOIN llm_course_id_mapping cm
+  ON CAST(tct.course_type_id AS VARCHAR) = CAST(cm.course_type_id AS VARCHAR)
+WHERE COALESCE(tct.is_deleted_prod, 0) = 0
+  AND COALESCE(tct.teaching_status, 'Active') != 'Inactive'
+  AND COALESCE(cm.is_active, 1) = 1
+  AND tct.course_type_id IS NOT NULL
+  AND TRIM(CAST(tct.course_type_id AS VARCHAR)) <> '';
+
+CREATE OR REPLACE VIEW v_llm_secure_mv_teacher_course_last_taught AS
+SELECT * FROM mv_teacher_course_last_taught;
+
+CREATE OR REPLACE VIEW v_llm_secure_mv_teacher_eligibility AS
+SELECT * FROM mv_teacher_eligibility;

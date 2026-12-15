@@ -52,9 +52,12 @@ export interface SemanticCacheEntry {
   updated_at: string;
 }
 
+export type UserRole = "admin" | "power_user" | "user";
+
 export interface UserSession {
   user_name: string;
   desk_ids: number[];
+  role: UserRole;
 }
 
 export interface DeskMeta {
@@ -71,6 +74,7 @@ export interface CourseOption {
 
 export interface TeacherReportResponse {
   summary_by_course_type: DataFrameResponse;
+  summary_by_teacher?: DataFrameResponse;
   events: DataFrameResponse;
   summary: Record<string, string | number | null>;
 }
@@ -78,6 +82,12 @@ export interface TeacherReportResponse {
 export interface TeacherDetailsResponse {
   personal_details: DataFrameResponse;
   ttc_journey: DataFrameResponse;
+}
+
+export interface TeacherInactiveResponse {
+  summary_by_course_type: DataFrameResponse;
+  teachers: DataFrameResponse;
+  summary: Record<string, string | number | null>;
 }
 
 export interface TeacherMeta {

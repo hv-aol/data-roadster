@@ -27,6 +27,8 @@ SEMANTIC_CACHE_THRESHOLD = float(os.environ.get("NLP_CACHE_THRESHOLD", "0.90"))
 ALLOWED_NLP_TABLES: set[str] = {
     "v_llm_secure_event_summary",
     "v_llm_secure_teacher_performance",
+    "v_llm_secure_mv_teacher_eligibility",
+    "v_llm_secure_mv_teacher_course_last_taught",
     "v_llm_participant_registrations",
     "view_teacher",
     "llm_course_id_mapping",

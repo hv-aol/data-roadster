@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Play, RotateCcw, Users } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { AlertTriangle, Play, RotateCcw, Users } from "lucide-react";
 import { fetchTeacherReport } from "../api";
 import type { MetaResponse, TeacherReportResponse } from "../types";
 import { CourseMultiSelect } from "./CourseMultiSelect";
@@ -8,6 +8,7 @@ import { GraphStudio } from "./GraphStudio";
 
 interface TeacherPerformanceViewProps {
   meta: MetaResponse | null;
+  isActive?: boolean;
 }
 
 function getDefaultDates() {
@@ -18,15 +19,23 @@ function getDefaultDates() {
   return { from: fmt(oneYearAgo), to: fmt(today) };
 }
 
-export function TeacherPerformanceView({ meta }: TeacherPerformanceViewProps) {
+export function TeacherPerformanceView({ meta, isActive = true }: TeacherPerformanceViewProps) {
   const defaults = getDefaultDates();
+  const hasLoadedRef = useRef(false);
   const [codesInput, setCodesInput] = useState("");
   const [selectedCourseIds, setSelectedCourseIds] = useState<string[]>([]);
   const [employmentType, setEmploymentType] = useState("all");
   const [deskId, setDeskId] = useState("");
+  const [apexName, setApexName] = useState("");
+  const [stateFilter, setStateFilter] = useState("");
   const [dateFrom, setDateFrom] = useState(defaults.from);
   const [dateTo, setDateTo] = useState(defaults.to);
   const [data, setData] = useState<TeacherReportResponse | null>(null);
+  const [lastQueryContext, setLastQueryContext] = useState<{
+    codes: string[];
+    apex: string;
+    state: string;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -35,6 +44,8 @@ export function TeacherPerformanceView({ meta }: TeacherPerformanceViewProps) {
     courseIds?: string[];
     emp?: string;
     desk?: string;
+    apex?: string;
+    state?: string;
     from?: string;
     to?: string;
   }) => {
@@ -46,15 +57,24 @@ export function TeacherPerformanceView({ meta }: TeacherPerformanceViewProps) {
         .split(/[\s,;]+/)
         .map((s) => s.trim())
         .filter(Boolean);
+      const nextApex = (overrides?.apex ?? apexName).trim();
+      const nextState = (overrides?.state ?? stateFilter).trim();
       const res = await fetchTeacherReport({
         teacher_codes,
         course_type_ids: overrides?.courseIds ?? selectedCourseIds,
         employment_type: overrides?.emp ?? employmentType,
         desk_id: (overrides?.desk ?? deskId) ? Number(overrides?.desk ?? deskId) : null,
+        apex_name: nextApex || null,
+        state: nextState || null,
         date_from: (overrides?.from ?? dateFrom) || null,
         date_to: (overrides?.to ?? dateTo) || null,
       });
       setData(res);
+      setLastQueryContext({
+        codes: teacher_codes,
+        apex: nextApex,
+        state: nextState,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load teacher report.");
     } finally {
@@ -63,9 +83,12 @@ export function TeacherPerformanceView({ meta }: TeacherPerformanceViewProps) {
   };
 
   useEffect(() => {
-    void runReport();
+    if (isActive && !hasLoadedRef.current) {
+      hasLoadedRef.current = true;
+      void runReport();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [isActive]);
 
   const toggleTeacherChip = (code: string) => {
     const existing = codesInput
@@ -95,6 +118,8 @@ export function TeacherPerformanceView({ meta }: TeacherPerformanceViewProps) {
                 setSelectedCourseIds([]);
                 setEmploymentType("all");
                 setDeskId("");
+                setApexName("");
+                setStateFilter("");
                 setDateFrom(d.from);
                 setDateTo(d.to);
                 void runReport({
@@ -102,6 +127,8 @@ export function TeacherPerformanceView({ meta }: TeacherPerformanceViewProps) {
                   courseIds: [],
                   emp: "all",
                   desk: "",
+                  apex: "",
+                  state: "",
                   from: d.from,
                   to: d.to,
                 });
@@ -177,7 +204,34 @@ export function TeacherPerformanceView({ meta }: TeacherPerformanceViewProps) {
             </select>
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-600">Apex</label>
+            <select
+              value={apexName}
+              onChange={(e) => setApexName(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+            >
+              <option value="">All Apexes</option>
+              {(meta?.apex_names ?? []).map((a) => (
+                <option key={a} value={a}>
+                  {a}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-600">State</label>
+            <input
+              type="text"
+              value={stateFilter}
+              onChange={(e) => setStateFilter(e.target.value)}
+              placeholder="e.g. Karnataka"
+              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 md:col-span-2">
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-600">From</label>
               <input
@@ -234,6 +288,40 @@ export function TeacherPerformanceView({ meta }: TeacherPerformanceViewProps) {
 
       {data && (
         <>
+          {data.events.row_count === 0 &&
+            lastQueryContext &&
+            lastQueryContext.codes.length > 0 &&
+            (lastQueryContext.apex || lastQueryContext.state) && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <span>
+                    No events found for teacher code(s){" "}
+                    <span className="font-semibold">{lastQueryContext.codes.join(", ")}</span>{" "}
+                    with{" "}
+                    {[
+                      lastQueryContext.apex ? `Apex "${lastQueryContext.apex}"` : "",
+                      lastQueryContext.state ? `State "${lastQueryContext.state}"` : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" and ")}
+                    . They may teach in a different geography — try clearing the Apex/State filter.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setApexName("");
+                    setStateFilter("");
+                    void runReport({ apex: "", state: "" });
+                  }}
+                  className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
+                >
+                  Clear Apex &amp; State
+                </button>
+              </div>
+            )}
+
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
               <p className="text-[11px] font-medium text-slate-500">Teachers Matched</p>
@@ -267,6 +355,13 @@ export function TeacherPerformanceView({ meta }: TeacherPerformanceViewProps) {
             title="Summary by Course Type ID"
             maxHeightClass="max-h-[320px]"
           />
+          {data.summary_by_teacher && (
+            <DataTable
+              data={data.summary_by_teacher}
+              title="Summary by Teacher (1 Row per Teacher)"
+              maxHeightClass="max-h-[360px]"
+            />
+          )}
           <DataTable data={data.events} title="Individual Course Events" />
         </>
       )}

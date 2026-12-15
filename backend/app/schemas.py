@@ -35,12 +35,15 @@ class TeacherReportRequest(BaseModel):
     course_type_ids: list[str] = Field(default_factory=list)
     employment_type: str = "all"
     desk_id: int | None = None
+    apex_name: str | None = None
+    state: str | None = None
     date_from: date | None = None
     date_to: date | None = None
 
 
 class TeacherReportResponse(BaseModel):
     summary_by_course_type: DataFrameResponse
+    summary_by_teacher: DataFrameResponse | None = None
     events: DataFrameResponse
     summary: dict[str, Any]
 
@@ -48,6 +51,25 @@ class TeacherReportResponse(BaseModel):
 class TeacherDetailsResponse(BaseModel):
     personal_details: DataFrameResponse
     ttc_journey: DataFrameResponse
+
+
+class TeacherInactiveRequest(BaseModel):
+    course_type_ids: list[str] = Field(default_factory=list)
+    employment_type: str = "all"
+    teacher_status: str = "Active"
+    desk_id: int | None = None
+    apex_name: str | None = None
+    state: str | None = None
+    district: str | None = None
+    city: str | None = None
+    date_from: date | None = None
+    date_to: date | None = None
+
+
+class TeacherInactiveResponse(BaseModel):
+    summary_by_course_type: DataFrameResponse
+    teachers: DataFrameResponse
+    summary: dict[str, Any]
 
 
 class NLPQueryRequest(BaseModel):
@@ -92,6 +114,7 @@ class LoginRequest(BaseModel):
 class UserResponse(BaseModel):
     user_name: str
     desk_ids: list[int]
+    role: Literal["admin", "power_user", "user"] = "user"
 
 
 class CsvExportRequest(BaseModel):

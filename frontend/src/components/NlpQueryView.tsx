@@ -66,6 +66,9 @@ export function NlpQueryView({ llmConfig, onUpdateLlmConfig }: NlpQueryViewProps
             <h2 className="text-sm font-semibold text-slate-900">
               Ad-Hoc NLP Query & Interactive Graph Studio
             </h2>
+            <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-700 ring-1 ring-amber-200">
+              Experimental
+            </span>
             <span
               className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
                 llmConfig.endpoint.trim()

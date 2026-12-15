@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import concurrent.futures
+import contextvars
+import logging
 import time
 from datetime import date
 from typing import Any
 
+import pandas as pd
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
@@ -28,6 +32,8 @@ from ..schemas import (
     SemanticCacheTestRequest,
     SemanticCacheUpdateRequest,
     TeacherDetailsResponse,
+    TeacherInactiveRequest,
+    TeacherInactiveResponse,
     TeacherReportRequest,
     TeacherReportResponse,
 )
@@ -44,7 +50,13 @@ _TEST_SAMPLE_PARAMS = {
 }
 
 _META_CACHE: dict[tuple[str, bool, tuple[int, ...]], tuple[float, dict[str, Any]]] = {}
-_META_TTL_SECONDS = 600.0
+_OVERVIEW_CACHE: dict[tuple[str, tuple[int, ...]], tuple[float, dict[str, Any]]] = {}
+_TEACHER_REPORT_CACHE: dict[tuple[Any, ...], tuple[float, TeacherReportResponse]] = {}
+_COURSES_REPORT_CACHE: dict[tuple[Any, ...], tuple[float, DataFrameResponse]] = {}
+_META_TTL_SECONDS = 900.0
+_OVERVIEW_TTL_SECONDS = 900.0
+_REPORT_TTL_SECONDS = 900.0
+_logger = logging.getLogger("roadster.cache")
 
 
 def _desk_filter_sql(desk_ids: list[int]) -> tuple[str, dict[str, Any]]:
@@ -53,9 +65,7 @@ def _desk_filter_sql(desk_ids: list[int]) -> tuple[str, dict[str, Any]]:
     return f"desk_id IN ({placeholders})", params
 
 
-@router.get("/meta")
-def get_metadata(user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, Any]:
-    desk_ids = user.desk_ids
+def _compute_meta(desk_ids: list[int], user_name: str = "system") -> dict[str, Any]:
     staging_enabled = is_staging_mysql_configured()
     cache_key = (get_backend_mode(), staging_enabled, tuple(sorted(desk_ids)))
     now = time.monotonic()
@@ -63,7 +73,7 @@ def get_metadata(user: AuthenticatedUser = Depends(get_current_user)) -> dict[st
     if cached and (now - cached[0]) < _META_TTL_SECONDS:
         return {
             **cached[1],
-            "user": {"user_name": user.user_name, "desk_ids": desk_ids},
+            "user": {"user_name": user_name, "desk_ids": desk_ids},
             "active_desk_ids": desk_ids,
         }
 
@@ -116,7 +126,7 @@ def get_metadata(user: AuthenticatedUser = Depends(get_current_user)) -> dict[st
         "backend_mode": get_backend_mode(),
         "staging_mysql": staging_enabled,
         "read_only": True,
-        "user": {"user_name": user.user_name, "desk_ids": desk_ids},
+        "user": {"user_name": user_name, "desk_ids": desk_ids},
         "active_desk_ids": desk_ids,
         "desks": desks,
         "apex_names": apex_names,
@@ -132,16 +142,31 @@ def get_metadata(user: AuthenticatedUser = Depends(get_current_user)) -> dict[st
     return payload
 
 
-@router.get("/overview")
-def get_overview(user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, Any]:
-    desk_ids = user.desk_ids
-    kpis_df = run_query(load_query_file("overview_kpis.sql"), desk_ids=desk_ids)
-    desk_df = run_query(load_query_file("overview_desk_breakdown.sql"), desk_ids=desk_ids)
-    trend_df = run_query(load_query_file("overview_monthly_trend.sql"), desk_ids=desk_ids)
-    apex_df = run_query(load_query_file("overview_apex_distribution.sql"), desk_ids=desk_ids)
+@router.get("/meta")
+def get_metadata(user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, Any]:
+    return _compute_meta(user.desk_ids, user_name=user.user_name)
+
+
+def _compute_overview(desk_ids: list[int]) -> dict[str, Any]:
+    cache_key = (get_backend_mode(), tuple(sorted(desk_ids)))
+    now = time.monotonic()
+    cached = _OVERVIEW_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < _OVERVIEW_TTL_SECONDS:
+        return cached[1]
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        f_kpis = pool.submit(contextvars.copy_context().run, run_query, load_query_file("overview_kpis.sql"), desk_ids=desk_ids)
+        f_desk = pool.submit(contextvars.copy_context().run, run_query, load_query_file("overview_desk_breakdown.sql"), desk_ids=desk_ids)
+        f_trend = pool.submit(contextvars.copy_context().run, run_query, load_query_file("overview_monthly_trend.sql"), desk_ids=desk_ids)
+        f_apex = pool.submit(contextvars.copy_context().run, run_query, load_query_file("overview_apex_distribution.sql"), desk_ids=desk_ids)
+
+        kpis_df = f_kpis.result()
+        desk_df = f_desk.result()
+        trend_df = f_trend.result()
+        apex_df = f_apex.result()
 
     kpis = dataframe_to_response(kpis_df).rows[0]
-    return {
+    payload = {
         "kpis": kpis,
         "desk_breakdown": dataframe_to_response(
             desk_df,
@@ -171,18 +196,78 @@ def get_overview(user: AuthenticatedUser = Depends(get_current_user)) -> dict[st
             ),
         ).model_dump(),
     }
+    _OVERVIEW_CACHE[cache_key] = (now, payload)
+    return payload
 
 
-@router.post("/reports/teachers", response_model=TeacherReportResponse)
-def get_teacher_performance(
-    req: TeacherReportRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> TeacherReportResponse:
-    desk_ids = user.desk_ids
+@router.get("/overview")
+def get_overview(user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, Any]:
+    return _compute_overview(user.desk_ids)
+
+
+def _default_months_window(months: int) -> tuple[date, date]:
+    today = date.today()
+    month = today.month - months
+    year = today.year
+    while month <= 0:
+        month += 12
+        year -= 1
+    day = min(today.day, [31, 29 if year % 4 == 0 and (year % 100 != 0 or year % 400 == 0) else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1])
+    return date(year, month, day), today
+
+
+def _default_one_year_window() -> tuple[date, date]:
+    return _default_months_window(12)
+
+
+def warm_caches_for_desks(desk_sets: list[list[int]] | None = None) -> None:
+    targets = desk_sets or [[1, 22], [1], [22]]
+    default_from, default_to = _default_one_year_window()
+    for d_ids in targets:
+        try:
+            _logger.info("Pre-warming caches for desk_ids=%s", d_ids)
+            _compute_meta(d_ids)
+            _compute_overview(d_ids)
+            _compute_teacher_report(
+                TeacherReportRequest(date_from=default_from, date_to=default_to),
+                d_ids,
+            )
+            _compute_courses_report(
+                desk_ids=d_ids,
+                date_from=default_from,
+                date_to=default_to,
+            )
+            _logger.info("Pre-warmed all caches for desk_ids=%s", d_ids)
+        except Exception as exc:
+            _logger.warning("Cache pre-warm failed for desk_ids=%s: %s", d_ids, exc)
+
+
+def _compute_teacher_report(req: TeacherReportRequest, desk_ids: list[int]) -> TeacherReportResponse:
+    cleaned_codes = sorted({c.strip().upper() for c in req.teacher_codes if c.strip()})
+    cleaned_cids = sorted({str(cid).strip() for cid in req.course_type_ids if str(cid).strip()})
+    emp_key = (req.employment_type or "all").strip().lower()
+    apex_key = (req.apex_name or "").strip().lower()
+    state_key = (req.state or "").strip().lower()
+    cache_key = (
+        get_backend_mode(),
+        tuple(sorted(desk_ids)),
+        tuple(cleaned_codes),
+        tuple(cleaned_cids),
+        emp_key,
+        req.desk_id,
+        apex_key,
+        state_key,
+        req.date_from,
+        req.date_to,
+    )
+    now = time.monotonic()
+    cached = _TEACHER_REPORT_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < _REPORT_TTL_SECONDS:
+        return cached[1]
+
     where_clauses: list[str] = ["1=1"]
     params: dict[str, Any] = {}
 
-    cleaned_codes = [c.strip().upper() for c in req.teacher_codes if c.strip()]
     if cleaned_codes:
         placeholders: list[str] = []
         for idx, code in enumerate(cleaned_codes):
@@ -192,7 +277,6 @@ def get_teacher_performance(
         where_clauses.append(f"UPPER(v.teacher_code) IN ({', '.join(placeholders)})")
 
     # Always filter by course_type_id (never name or label)
-    cleaned_cids = [str(cid).strip() for cid in req.course_type_ids if str(cid).strip()]
     if cleaned_cids:
         cid_placeholders: list[str] = []
         for idx, cid in enumerate(cleaned_cids):
@@ -211,6 +295,15 @@ def get_teacher_performance(
         where_clauses.append("v.desk_id = :desk_id")
         params["desk_id"] = req.desk_id
 
+    if req.apex_name and req.apex_name.strip():
+        apex_clean = req.apex_name.strip()
+        where_clauses.append("LOWER(COALESCE(v.apex_name, '')) LIKE LOWER(:apex_name)")
+        params["apex_name"] = f"%{apex_clean.removesuffix(' Apex').removesuffix(' apex').strip()}%"
+
+    if req.state and req.state.strip():
+        where_clauses.append("LOWER(COALESCE(v.event_state, '')) LIKE LOWER(:state)")
+        params["state"] = f"%{req.state.strip()}%"
+
     if req.date_from:
         where_clauses.append("v.event_start_date >= :date_from")
         params["date_from"] = req.date_from
@@ -223,13 +316,41 @@ def get_teacher_performance(
     summary_sql = load_query_file("teacher_performance_summary.sql").replace("{{WHERE_CLAUSE}}", where_sql)
     events_sql = load_query_file("teacher_performance_events.sql").replace("{{WHERE_CLAUSE}}", where_sql)
 
-    summary_df = run_query(summary_sql, params, desk_ids=desk_ids)
-    events_df = run_query(events_sql, params, desk_ids=desk_ids)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        f_sum = pool.submit(contextvars.copy_context().run, run_query, summary_sql, params, desk_ids=desk_ids)
+        f_evt = pool.submit(contextvars.copy_context().run, run_query, events_sql, params, desk_ids=desk_ids)
+        summary_df = f_sum.result()
+        events_df = f_evt.result()
 
     total_courses = int(events_df["program_id"].nunique()) if not events_df.empty else 0
     total_participants = int(events_df["participants_attended"].sum()) if not events_df.empty else 0
     teachers_matched = int(events_df["teacher_code"].nunique()) if not events_df.empty else 0
     avg_per_course = round(total_participants / total_courses, 1) if total_courses > 0 else 0.0
+
+    if not events_df.empty:
+        teacher_summary_df = (
+            events_df.groupby(["teacher_code", "teacher_name"], as_index=False, dropna=False)
+            .agg(
+                courses_taught=("program_id", "nunique"),
+                total_participants=("participants_attended", "sum"),
+            )
+            .sort_values(by=["total_participants", "courses_taught"], ascending=[False, False])
+            .reset_index(drop=True)
+        )
+        teacher_summary_df["avg_participants_per_course"] = (
+            teacher_summary_df["total_participants"]
+            / teacher_summary_df["courses_taught"].replace(0, pd.NA)
+        ).round(1)
+    else:
+        teacher_summary_df = pd.DataFrame(
+            columns=[
+                "teacher_code",
+                "teacher_name",
+                "courses_taught",
+                "total_participants",
+                "avg_participants_per_course",
+            ]
+        )
 
     summary_resp = dataframe_to_response(
         summary_df,
@@ -240,6 +361,15 @@ def get_teacher_performance(
             x_key="course_name",
             y_keys=["total_participants", "courses_taught"],
             title="Courses & Participants by Course Type",
+        ),
+    )
+    teacher_summary_resp = dataframe_to_response(
+        teacher_summary_df,
+        suggested_chart=ChartSuggestion(
+            chart_type="bar",
+            x_key="teacher_name",
+            y_keys=["total_participants", "courses_taught"],
+            title="Courses & Participants by Teacher",
         ),
     )
     events_resp = dataframe_to_response(
@@ -253,8 +383,9 @@ def get_teacher_performance(
             title="Participants by Individual Course Event",
         ),
     )
-    return TeacherReportResponse(
+    resp = TeacherReportResponse(
         summary_by_course_type=summary_resp,
+        summary_by_teacher=teacher_summary_resp,
         events=events_resp,
         summary={
             "teachers_matched": teachers_matched,
@@ -263,6 +394,16 @@ def get_teacher_performance(
             "avg_per_course": avg_per_course,
         },
     )
+    _TEACHER_REPORT_CACHE[cache_key] = (now, resp)
+    return resp
+
+
+@router.post("/reports/teachers", response_model=TeacherReportResponse)
+def get_teacher_performance(
+    req: TeacherReportRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> TeacherReportResponse:
+    return _compute_teacher_report(req, user.desk_ids)
 
 
 @router.get("/reports/teachers/{teacher_code}/details", response_model=TeacherDetailsResponse)
@@ -289,19 +430,139 @@ def get_teacher_details(
     )
 
 
-@router.get("/reports/courses", response_model=DataFrameResponse)
-def get_courses_report(
-    apex_name: str | None = Query(default=None),
-    district: str | None = Query(default=None),
-    desk_id: int | None = Query(default=None),
-    course_type_ids: list[str] = Query(default=[]),
-    status: str | None = Query(default=None),
-    date_from: date | None = Query(default=None),
-    date_to: date | None = Query(default=None),
-    search: str | None = Query(default=None),
+@router.post("/reports/teachers/inactive", response_model=TeacherInactiveResponse)
+def get_inactive_teachers_report(
+    req: TeacherInactiveRequest,
     user: AuthenticatedUser = Depends(get_current_user),
-) -> DataFrameResponse:
+) -> TeacherInactiveResponse:
+    _require_power_user(user)
     desk_ids = user.desk_ids
+    cleaned_cids = sorted({str(cid).strip() for cid in req.course_type_ids if str(cid).strip()})
+    if not cleaned_cids:
+        raise HTTPException(status_code=400, detail="Please select at least one course.")
+
+    default_from, default_to = _default_months_window(3)
+    date_from = req.date_from or default_from
+    date_to = req.date_to or default_to
+
+    where_clauses: list[str] = ["1=1"]
+    params: dict[str, Any] = {"date_from": date_from, "date_to": date_to}
+
+    cid_placeholders: list[str] = []
+    for idx, cid in enumerate(cleaned_cids):
+        key = f"cid_{idx}"
+        cid_placeholders.append(f":{key}")
+        params[key] = cid
+    where_clauses.append(f"e.course_type_id IN ({', '.join(cid_placeholders)})")
+
+    if req.employment_type and req.employment_type.lower() != "all":
+        where_clauses.append(
+            "REPLACE(LOWER(COALESCE(e.employment_type, '')), ' ', '') = REPLACE(LOWER(:employment_type), ' ', '')"
+        )
+        params["employment_type"] = req.employment_type
+
+    if req.teacher_status and req.teacher_status.lower() != "all":
+        where_clauses.append("LOWER(TRIM(COALESCE(e.teacher_status, 'Active'))) = LOWER(:teacher_status)")
+        params["teacher_status"] = req.teacher_status
+
+    mv_desk_ids = (
+        [req.desk_id]
+        if (req.desk_id is not None and req.desk_id in desk_ids)
+        else ([-1] if req.desk_id is not None else desk_ids)
+    )
+    mv_desk_sql, mv_desk_params = _desk_filter_sql(mv_desk_ids)
+    params.update(mv_desk_params)
+    where_clauses.append(f"e.{mv_desk_sql}")
+
+    if req.apex_name and req.apex_name.strip():
+        apex_clean = req.apex_name.strip()
+        where_clauses.append("LOWER(COALESCE(e.teacher_apex, '')) LIKE LOWER(:apex_name)")
+        params["apex_name"] = f"%{apex_clean.removesuffix(' Apex').removesuffix(' apex').strip()}%"
+
+    if req.district and req.district.strip():
+        where_clauses.append("LOWER(TRIM(COALESCE(e.teacher_district, ''))) = LOWER(:district)")
+        params["district"] = req.district.strip()
+
+    if req.state and req.state.strip():
+        where_clauses.append("LOWER(COALESCE(e.teacher_state, '')) LIKE LOWER(:state)")
+        params["state"] = f"%{req.state.strip()}%"
+
+    if req.city and req.city.strip():
+        where_clauses.append("LOWER(COALESCE(e.teacher_city, '')) LIKE LOWER(:city)")
+        params["city"] = f"%{req.city.strip()}%"
+
+    where_sql = " AND ".join(where_clauses)
+    selected_cids_sql = ", ".join(cid_placeholders)
+    mv_desk_filter_sql = f"m.{mv_desk_sql}"
+
+    summary_sql = (
+        load_query_file("teacher_inactive_summary.sql")
+        .replace("{{WHERE_CLAUSE}}", where_sql)
+        .replace("{{SELECTED_COURSE_IDS}}", selected_cids_sql)
+        .replace("{{MV_DESK_FILTER}}", mv_desk_filter_sql)
+    )
+    list_sql = (
+        load_query_file("teacher_inactive_list.sql")
+        .replace("{{WHERE_CLAUSE}}", where_sql)
+        .replace("{{SELECTED_COURSE_IDS}}", selected_cids_sql)
+        .replace("{{MV_DESK_FILTER}}", mv_desk_filter_sql)
+    )
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        f_sum = pool.submit(contextvars.copy_context().run, run_query, summary_sql, params, desk_ids=desk_ids)
+        f_list = pool.submit(contextvars.copy_context().run, run_query, list_sql, params, desk_ids=desk_ids)
+        summary_df = f_sum.result()
+        list_df = f_list.result()
+
+    summary_resp = dataframe_to_response(
+        summary_df,
+        sql_query=summary_sql,
+        sql_params=params,
+        suggested_chart=ChartSuggestion(
+            chart_type="bar",
+            x_key="course_name",
+            y_keys=["not_taught_count", "taught_count"],
+            title="Eligible Teachers: Not Taught vs Taught by Course Type",
+        ),
+    )
+    teachers_resp = dataframe_to_response(list_df, sql_query=list_sql, sql_params=params)
+    return TeacherInactiveResponse(
+        summary_by_course_type=summary_resp,
+        teachers=teachers_resp,
+        summary={"courses_selected": len(cleaned_cids)},
+    )
+
+
+def _compute_courses_report(
+    *,
+    desk_ids: list[int],
+    apex_name: str | None = None,
+    district: str | None = None,
+    desk_id: int | None = None,
+    course_type_ids: list[str] | None = None,
+    status: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    search: str | None = None,
+) -> DataFrameResponse:
+    cleaned_cids = sorted({str(cid).strip() for cid in (course_type_ids or []) if str(cid).strip()})
+    cache_key = (
+        get_backend_mode(),
+        tuple(sorted(desk_ids)),
+        apex_name or "",
+        district or "",
+        desk_id,
+        tuple(cleaned_cids),
+        (status or "").lower(),
+        date_from,
+        date_to,
+        (search or "").strip().lower(),
+    )
+    now = time.monotonic()
+    cached = _COURSES_REPORT_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < _REPORT_TTL_SECONDS:
+        return cached[1]
+
     where_clauses: list[str] = ["1=1"]
     params: dict[str, Any] = {}
 
@@ -316,7 +577,6 @@ def get_courses_report(
         params["desk_id"] = desk_id
 
     # Always filter by course_type_id (never name or label)
-    cleaned_cids = [str(cid).strip() for cid in course_type_ids if str(cid).strip()]
     if cleaned_cids:
         cid_placeholders: list[str] = []
         for idx, cid in enumerate(cleaned_cids):
@@ -348,7 +608,7 @@ def get_courses_report(
         "new_participants": int(df["new_participants_count"].sum()) if not df.empty else 0,
         "repeat_participants": int(df["repeat_participants_count"].sum()) if not df.empty else 0,
     }
-    return dataframe_to_response(
+    resp = dataframe_to_response(
         df,
         sql_query=sql,
         sql_params=params,
@@ -359,6 +619,33 @@ def get_courses_report(
             title="New vs Repeat Participants by District",
         ),
         summary=summary,
+    )
+    _COURSES_REPORT_CACHE[cache_key] = (now, resp)
+    return resp
+
+
+@router.get("/reports/courses", response_model=DataFrameResponse)
+def get_courses_report(
+    apex_name: str | None = Query(default=None),
+    district: str | None = Query(default=None),
+    desk_id: int | None = Query(default=None),
+    course_type_ids: list[str] = Query(default=[]),
+    status: str | None = Query(default=None),
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    search: str | None = Query(default=None),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> DataFrameResponse:
+    return _compute_courses_report(
+        desk_ids=user.desk_ids,
+        apex_name=apex_name,
+        district=district,
+        desk_id=desk_id,
+        course_type_ids=course_type_ids,
+        status=status,
+        date_from=date_from,
+        date_to=date_to,
+        search=search,
     )
 
 
@@ -461,6 +748,7 @@ async def run_nlp_query(
     req: NLPQueryRequest,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> NLPQueryResponse:
+    _require_power_user(user)
     desk_ids = user.desk_ids
     try:
         return await execute_nlp_query(
@@ -480,8 +768,13 @@ async def run_nlp_query(
 
 
 def _require_admin(user: AuthenticatedUser) -> None:
-    if user.user_name != "admin":
+    if user.role != "admin":
         raise HTTPException(status_code=403, detail="Admin privileges required.")
+
+
+def _require_power_user(user: AuthenticatedUser) -> None:
+    if user.role not in ("admin", "power_user"):
+        raise HTTPException(status_code=403, detail="Power user or admin privileges required.")
 
 
 @router.post("/nlp/cache/{cache_id}/flag")
@@ -490,6 +783,7 @@ def flag_semantic_cache_entry(
     req: SemanticCacheFlagRequest | None = Body(default=None),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
+    _require_power_user(user)
     note = req.note.strip() if req and req.note else None
     ok = get_semantic_cache().set_status(
         cache_id,
@@ -508,6 +802,7 @@ def list_semantic_cache(
     search: str | None = Query(default=None),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
+    _require_power_user(user)
     schema_hash = compute_schema_hash(get_live_schema_context())
     entries = get_semantic_cache().list_entries(status=status, search=search)
     return {"current_schema_hash": schema_hash, "entries": entries}

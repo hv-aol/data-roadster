@@ -96,6 +96,83 @@ WHERE vltp.desk_id = ANY (
     )::int[]
 );
 
+-- 4b. Materialized View for Teacher-Course Last Taught (for Inactive Teachers queries)
+CREATE MATERIALIZED VIEW IF NOT EXISTS public.mv_teacher_course_last_taught AS
+SELECT
+    ctf.global_teacher_id,
+    e.course_type::text AS course_type_id,
+    e.course_desk_id AS desk_id,
+    MAX(e.course_event_start_date) AS last_taught_date
+FROM course_teacher_fact ctf
+JOIN event e
+  ON ctf.global_event_id = e.global_event_id
+WHERE (ctf.is_deleted_prod = 0 OR ctf.is_deleted_prod IS NULL)
+  AND (e.is_deleted_prod = 0 OR e.is_deleted_prod IS NULL)
+  AND COALESCE(e.event_status, 'Not Cancelled') != 'Cancelled'
+GROUP BY ctf.global_teacher_id, e.course_type::text, e.course_desk_id;
+
+-- 4c. Materialized View for Teacher Eligibility (for Inactive Teachers queries)
+CREATE MATERIALIZED VIEW IF NOT EXISTS public.mv_teacher_eligibility AS
+SELECT
+    vt.global_teacher_id,
+    vt.teacher_code,
+    vt.teacher_name,
+    vt."full_time/part_time" AS employment_type,
+    vt."active/inactive" AS teacher_status,
+    vt.teacher_city,
+    vt.teacher_district,
+    vt.teacher_state,
+    vt.teacher_apex,
+    vt.teacher_email,
+    vt.teacher_phone,
+    tct.course_type_id::text AS course_type_id,
+    COALESCE(cm.course_name, tct.course_type_name, tct.course_type) AS course_name,
+    cm.label AS course_label,
+    cm.desk_id
+FROM view_teacher vt
+JOIN teacher_course_type tct
+  ON vt.global_teacher_id = tct.global_teacher_id
+JOIN llm_course_id_mapping cm
+  ON tct.course_type_id::text = cm.course_type_id::text
+WHERE COALESCE(tct.is_deleted_prod, 0) = 0
+  AND COALESCE(tct.teaching_status, 'Active') != 'Inactive'
+  AND COALESCE(cm.is_active, 1) = 1
+  AND tct.course_type_id IS NOT NULL
+  AND TRIM(tct.course_type_id::text) <> '';
+
+-- 4d. Materialized View Refresh Tracking Table
+CREATE TABLE IF NOT EXISTS public.mv_refresh_status (
+    view_name TEXT PRIMARY KEY,
+    last_refreshed_at TIMESTAMPTZ,
+    last_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    status TEXT NOT NULL,
+    duration_ms DOUBLE PRECISION,
+    error_message TEXT
+);
+
+-- 4e. Secured Views over Materialized Views (for NLP / LLM queries)
+CREATE OR REPLACE VIEW public.v_llm_secure_mv_teacher_course_last_taught
+WITH (security_barrier = true) AS
+SELECT *
+FROM mv_teacher_course_last_taught m
+WHERE m.desk_id = ANY (
+    string_to_array(
+        COALESCE(NULLIF(current_setting('app.desk_ids', true), ''), '-1'),
+        ','
+    )::int[]
+);
+
+CREATE OR REPLACE VIEW public.v_llm_secure_mv_teacher_eligibility
+WITH (security_barrier = true) AS
+SELECT *
+FROM mv_teacher_eligibility m
+WHERE m.desk_id = ANY (
+    string_to_array(
+        COALESCE(NULLIF(current_setting('app.desk_ids', true), ''), '-1'),
+        ','
+    )::int[]
+);
+
 -- 5. Participant Registrations View
 CREATE OR REPLACE VIEW public.v_llm_participant_registrations
 AS SELECT prf.global_participant_id,
@@ -217,4 +294,42 @@ AS SELECT t.global_teacher_id,
           WHERE e.course_event_start_date >= '2022-07-01 00:00:00'::timestamp without time zone AND e.course_event_start_date <= '2023-06-30 00:00:00'::timestamp without time zone AND (e.course_type::text = ANY (ARRAY['531'::character varying::text, '599'::character varying::text, '684'::character varying::text, '686'::character varying::text, '20'::character varying::text, '1'::character varying::text, '310'::character varying::text, '535'::character varying::text, '115'::character varying::text, '111'::character varying::text, '703'::character varying::text, '702'::character varying::text]))
           GROUP BY c_1.global_teacher_id) tt_2023 ON tt_2023.global_teacher_id::text = t.global_teacher_id::text
   WHERE (btrim(initcap(regexp_replace(c.name::text, '\s+'::text, ' '::text, 'g'::text))) <> ALL (ARRAY['1bb1b9dfe46c1c5a86c3a670bb73d56f'::character varying::text, '766f602d99f94e644597ab1303f6ffc7'::character varying::text])) AND t.teacher_code IS NOT NULL;
+
+-- 8. Secured Teacher Eligibility View (for negative/inactive teacher queries)
+CREATE OR REPLACE VIEW public.v_llm_secure_teacher_eligibility
+WITH (security_barrier = true) AS
+SELECT
+    vt.global_teacher_id,
+    vt.teacher_code,
+    vt.teacher_name,
+    vt."full_time/part_time" AS employment_type,
+    vt."active/inactive" AS teacher_status,
+    vt.teacher_city,
+    vt.teacher_district,
+    vt.teacher_state,
+    vt.teacher_apex,
+    vt.teacher_email,
+    vt.teacher_phone,
+    tct.course_type_id,
+    COALESCE(cm.course_name, tct.course_type_name, tct.course_type) AS course_name,
+    cm.label AS course_label,
+    cm.desk_id,
+    tct.teaching_status,
+    tct.ttc_year
+FROM view_teacher vt
+JOIN teacher_course_type tct
+  ON vt.global_teacher_id::text = tct.global_teacher_id::text
+JOIN llm_course_id_mapping cm
+  ON tct.course_type_id::text = cm.course_type_id::text
+WHERE COALESCE(tct.is_deleted_prod, 0) = 0
+  AND COALESCE(tct.teaching_status, 'Active') != 'Inactive'
+  AND COALESCE(cm.is_active, 1) = 1
+  AND tct.course_type_id IS NOT NULL
+  AND TRIM(tct.course_type_id::text) <> ''
+  AND cm.desk_id = ANY (
+      string_to_array(
+          COALESCE(NULLIF(current_setting('app.desk_ids', true), ''), '-1'),
+          ','
+      )::int[]
+  );
 

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -9,6 +11,7 @@ from .auth import init_users_db
 from .db import get_backend_mode, init_dev_db_if_needed
 from .logging_config import setup_logging
 from .routers.analytics import router as analytics_router
+from .routers.analytics import warm_caches_for_desks
 from .routers.auth_router import router as auth_router
 
 
@@ -17,6 +20,8 @@ async def lifespan(_app: FastAPI):
     setup_logging()
     init_users_db()
     init_dev_db_if_needed()
+    if get_backend_mode() == "postgres" and os.environ.get("ROADSTER_DISABLE_WARMUP") != "1":
+        threading.Thread(target=warm_caches_for_desks, daemon=True).start()
     yield
 
 
