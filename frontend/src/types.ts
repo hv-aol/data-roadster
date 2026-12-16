@@ -119,6 +119,7 @@ export interface MetaResponse {
   apex_names: string[];
   districts: string[];
   courses: CourseOption[];
+  deleted_course_ids?: string[];
   statuses: string[];
   employment_types: string[];
   teachers: TeacherMeta[];

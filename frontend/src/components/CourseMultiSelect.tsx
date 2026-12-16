@@ -4,6 +4,7 @@ import type { CourseOption } from "../types";
 
 interface CourseMultiSelectProps {
   courses: CourseOption[];
+  deletedIds?: string[];
   selectedIds: string[];
   onChange: (ids: string[]) => void;
   label?: string;
@@ -11,6 +12,7 @@ interface CourseMultiSelectProps {
 
 export function CourseMultiSelect({
   courses,
+  deletedIds = [],
   selectedIds,
   onChange,
   label = "Courses",
@@ -39,15 +41,20 @@ export function CourseMultiSelect({
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return courses;
+    const wantsDeleted = q.length >= 3 && "deleted".startsWith(q);
     return courses.filter(
       (c) =>
+        (wantsDeleted && deletedIds.includes(c.course_type_id)) ||
         c.course_name.toLowerCase().includes(q) ||
         c.course_type_id.toLowerCase().includes(q) ||
         c.course_label.toLowerCase().includes(q)
     );
-  }, [courses, search]);
+  }, [courses, search, deletedIds]);
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const deletedSet = useMemo(() => new Set(deletedIds), [deletedIds]);
+  const activeCourses = useMemo(() => filtered.filter((c) => !deletedSet.has(c.course_type_id)), [filtered, deletedSet]);
+  const deletedCourses = useMemo(() => filtered.filter((c) => deletedSet.has(c.course_type_id)), [filtered, deletedSet]);
 
   const toggleId = (id: string) => {
     if (selectedSet.has(id)) {
@@ -139,9 +146,18 @@ export function CourseMultiSelect({
             {filtered.length === 0 ? (
               <p className="py-4 text-center text-xs text-slate-400">No matching courses.</p>
             ) : (
-              filtered.map((course) => {
+              [
+                ...activeCourses.map((course) => ({ course, deleted: false })),
+                ...deletedCourses.map((course) => ({ course, deleted: true })),
+              ].map(({ course, deleted }, idx) => {
                 const checked = selectedSet.has(course.course_type_id);
                 return (
+                  <div key={`${course.desk_id}-${course.course_type_id}`}>
+                  {deleted && idx === activeCourses.length && (
+                    <p className="mt-1.5 border-t border-slate-100 px-2 pb-0.5 pt-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                      Deleted ({deletedCourses.length})
+                    </p>
+                  )}
                   <button
                     key={`${course.desk_id}-${course.course_type_id}`}
                     type="button"
@@ -166,6 +182,7 @@ export function CourseMultiSelect({
                       #{course.course_type_id}
                     </span>
                   </button>
+                  </div>
                 );
               })
             )}

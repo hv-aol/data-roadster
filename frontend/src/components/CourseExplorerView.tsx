@@ -176,6 +176,7 @@ export function CourseExplorerView({ meta, isActive = true }: CourseExplorerView
           <div>
             <CourseMultiSelect
               courses={meta?.courses ?? []}
+              deletedIds={meta?.deleted_course_ids}
               selectedIds={selectedCourseIds}
               onChange={setSelectedCourseIds}
               label="Courses (by ID)"

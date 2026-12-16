@@ -107,6 +107,17 @@ def _compute_meta(desk_ids: list[int], user_name: str = "system") -> dict[str, A
     courses = read_courses(desk_ids)
     apex_names = read_apex(desk_ids)
 
+    # Course ids switched off (is_active = 0) in public.course_type_sub_group: shown as "Deleted" in the dropdown
+    deleted_course_ids: list[str] = []
+    try:
+        deleted_df = run_query(
+            "SELECT DISTINCT course_type_id FROM public.course_type_sub_group WHERE is_active = 0 ORDER BY 1",
+            desk_ids=desk_ids,
+        )
+        deleted_course_ids = [str(v) for v in deleted_df["course_type_id"]]
+    except Exception:  # table/column missing (e.g. local DuckDB): no deleted category
+        _logger.warning("deleted course ids unavailable", exc_info=True)
+
     teachers_df = run_query(
         """
         SELECT
@@ -132,6 +143,7 @@ def _compute_meta(desk_ids: list[int], user_name: str = "system") -> dict[str, A
         "apex_names": apex_names,
         "districts": sorted(district_set),
         "courses": courses,
+        "deleted_course_ids": deleted_course_ids,
         "statuses": sorted(status_set),
         "employment_types": ["FullTime", "PartTime"],
         "teachers": teachers_df.to_dict(orient="records"),
