@@ -48,6 +48,18 @@ class TeacherReportResponse(BaseModel):
     summary: dict[str, Any]
 
 
+class ApexPerformanceRequest(BaseModel):
+    apex_name: str | None = None
+    course_type_ids: list[str] = Field(default_factory=list)
+    date_from: date | None = None
+    date_to: date | None = None
+
+
+class ApexPerformanceResponse(BaseModel):
+    teachers: DataFrameResponse
+    summary: dict[str, Any]
+
+
 class TeacherDetailsResponse(BaseModel):
     personal_details: DataFrameResponse
     ttc_journey: DataFrameResponse

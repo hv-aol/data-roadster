@@ -1,4 +1,5 @@
 import type {
+  ApexPerformanceResponse,
   DataFrameResponse,
   MetaResponse,
   NLPQueryResponse,
@@ -71,6 +72,23 @@ export async function fetchTeacherReport(payload: {
   const cached = REPORT_CACHE.get(key) as TeacherReportResponse | undefined;
   if (cached) return cached;
   const res = await requestJson<TeacherReportResponse>("/api/reports/teachers", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  REPORT_CACHE.set(key, res);
+  return res;
+}
+
+export async function fetchApexPerformance(payload: {
+  apex_name: string | null;
+  course_type_ids: string[];
+  date_from: string | null;
+  date_to: string | null;
+}): Promise<ApexPerformanceResponse> {
+  const key = `apex_perf:${JSON.stringify(payload)}`;
+  const cached = REPORT_CACHE.get(key) as ApexPerformanceResponse | undefined;
+  if (cached) return cached;
+  const res = await requestJson<ApexPerformanceResponse>("/api/reports/apex", {
     method: "POST",
     body: JSON.stringify(payload),
   });

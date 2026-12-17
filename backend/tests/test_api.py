@@ -136,6 +136,16 @@ def test_teacher_performance_and_csv_export():
         assert "eligible_courses_not_taught" in idata["teachers"]["columns"]
         assert "program_id" in csv_res.text
 
+        apex_res = client.post(
+            "/api/reports/apex",
+            json={"apex_name": "India Apex", "course_type_ids": [first_cid]},
+        )
+        assert apex_res.status_code == 200
+        adata = apex_res.json()
+        assert "base_apex" in adata["teachers"]["columns"]
+        assert "courses_taught" in adata["teachers"]["columns"]
+        assert "total_participants" in adata["teachers"]["columns"]
+
 
 def test_courses_filter_bucket():
     with TestClient(app) as client:
@@ -158,6 +168,13 @@ def test_participant_journey_bucket():
         assert search.status_code == 200
         participants = search.json()["participants"]
         assert len(participants) > 0
+
+        phone_search = client.get("/api/reports/participants/search", params={"q": "9700000001"})
+        assert phone_search.status_code == 200
+        assert len(phone_search.json()["participants"]) == 1
+
+        bad_phone = client.get("/api/reports/participants/search", params={"q": "+919700000001"})
+        assert bad_phone.status_code == 400
 
         first = participants[0]
         journey = client.get(f"/api/reports/participants/{first['participant_email']}/journey")

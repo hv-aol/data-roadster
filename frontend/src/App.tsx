@@ -7,6 +7,7 @@ import {
   DatabaseZap,
   GraduationCap,
   LogOut,
+  MapPin,
   ShieldCheck,
   Sparkles,
   UserCheck,
@@ -15,6 +16,7 @@ import {
 } from "lucide-react";
 import { fetchMe, fetchMeta, fetchOverview, logout } from "./api";
 import { AdminCacheView } from "./components/AdminCacheView";
+import { ApexPerformanceView } from "./components/ApexPerformanceView";
 import { CourseExplorerView } from "./components/CourseExplorerView";
 import { InactiveTeachersView } from "./components/InactiveTeachersView";
 import { LoginView } from "./components/LoginView";
@@ -29,6 +31,7 @@ type TabId =
   | "overview"
   | "teachers"
   | "teacher_details"
+  | "apex_performance"
   | "inactive_teachers"
   | "courses"
   | "participants"
@@ -55,6 +58,7 @@ const NAV_ITEMS: { id: TabId; label: string; subtitle: string; icon: typeof BarC
   { id: "overview", label: "Overview", subtitle: "Organization KPIs", icon: BarChart2, minRole: "user" },
   { id: "teachers", label: "Teacher Performance", subtitle: "Codes & Attendance", icon: GraduationCap, minRole: "user" },
   { id: "teacher_details", label: "Teacher Details", subtitle: "Profile & TTC Journey", icon: UserCheck, minRole: "user" },
+  { id: "apex_performance", label: "Apex Performance", subtitle: "Teachers by Base Apex", icon: MapPin, minRole: "user" },
   { id: "inactive_teachers", label: "Inactive Teachers", subtitle: "Eligible · Not Taught", icon: UserX, minRole: "power_user" },
   { id: "courses", label: "Course Explorer", subtitle: "Apex, District & Desk", icon: BookOpen, minRole: "user" },
   { id: "participants", label: "Participant Journey", subtitle: "Course History", icon: Users, minRole: "user" },
@@ -257,6 +261,9 @@ export function App() {
           </div>
           <div className={safeActiveTab === "teacher_details" ? "block" : "hidden"}>
             <TeacherDetailsView meta={meta} />
+          </div>
+          <div className={safeActiveTab === "apex_performance" ? "block" : "hidden"}>
+            <ApexPerformanceView meta={meta} isActive={safeActiveTab === "apex_performance"} />
           </div>
           {hasMinRole(user.role, "power_user") && (
             <div className={safeActiveTab === "inactive_teachers" ? "block" : "hidden"}>

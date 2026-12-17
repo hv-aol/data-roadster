@@ -2,6 +2,7 @@ SELECT
     global_contact_id,
     MAX(participant_name) AS participant_name,
     MAX(participant_email) AS participant_email,
+    MAX(participant_phone) AS participant_phone,
     MAX(participant_district) AS participant_district,
     MAX(participant_state) AS participant_state,
     MAX(participant_age) AS participant_age,

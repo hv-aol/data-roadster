@@ -3,6 +3,7 @@ from __future__ import annotations
 import concurrent.futures
 import contextvars
 import logging
+import re
 import time
 from datetime import date
 from typing import Any
@@ -31,6 +32,8 @@ from ..db import (
 from ..mysql_db import is_staging_mysql_configured, read_apex, read_courses
 from ..nlp import execute_nlp_query, get_semantic_cache, validate_read_only_sql
 from ..schemas import (
+    ApexPerformanceRequest,
+    ApexPerformanceResponse,
     ChartSuggestion,
     CsvExportRequest,
     DataFrameResponse,
@@ -60,6 +63,7 @@ _TEST_SAMPLE_PARAMS = {
 _META_CACHE: dict[tuple[str, bool, tuple[int, ...]], tuple[float, dict[str, Any]]] = {}
 _OVERVIEW_CACHE: dict[tuple[str, tuple[int, ...]], tuple[float, dict[str, Any]]] = {}
 _TEACHER_REPORT_CACHE: dict[tuple[Any, ...], tuple[float, TeacherReportResponse]] = {}
+_APEX_REPORT_CACHE: dict[tuple[Any, ...], tuple[float, ApexPerformanceResponse]] = {}
 _COURSES_REPORT_CACHE: dict[tuple[Any, ...], tuple[float, DataFrameResponse]] = {}
 _META_TTL_SECONDS = 900.0
 _OVERVIEW_TTL_SECONDS = 900.0
@@ -495,6 +499,83 @@ def get_teacher_performance(
     return _compute_teacher_report(req, user.desk_ids)
 
 
+@router.post("/reports/apex", response_model=ApexPerformanceResponse)
+def get_apex_performance(
+    req: ApexPerformanceRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ApexPerformanceResponse:
+    desk_ids = user.desk_ids
+    cleaned_cids = sorted({str(cid).strip() for cid in req.course_type_ids if str(cid).strip()})
+    apex_key = (req.apex_name or "").strip().lower()
+    cache_key = (
+        get_backend_mode(),
+        tuple(sorted(desk_ids)),
+        apex_key,
+        tuple(cleaned_cids),
+        req.date_from,
+        req.date_to,
+    )
+    now = time.monotonic()
+    cached = _APEX_REPORT_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < _REPORT_TTL_SECONDS:
+        return cached[1]
+
+    where_clauses: list[str] = ["1=1"]
+    params: dict[str, Any] = {}
+
+    if req.apex_name and req.apex_name.strip():
+        apex_clean = req.apex_name.strip()
+        where_clauses.append("LOWER(COALESCE(vt.teacher_apex, '')) LIKE LOWER(:apex_name)")
+        params["apex_name"] = f"%{apex_clean.removesuffix(' Apex').removesuffix(' apex').strip()}%"
+
+    if cleaned_cids:
+        cid_placeholders: list[str] = []
+        for idx, cid in enumerate(cleaned_cids):
+            key = f"cid_{idx}"
+            cid_placeholders.append(f":{key}")
+            params[key] = cid
+        where_clauses.append(f"v.course_type::text IN ({', '.join(cid_placeholders)})")
+
+    if req.date_from:
+        where_clauses.append("v.event_start_date >= :date_from")
+        params["date_from"] = req.date_from
+
+    if req.date_to:
+        where_clauses.append("v.event_start_date <= :date_to")
+        params["date_to"] = req.date_to
+
+    sql = load_query_file("apex_performance.sql").replace("{{WHERE_CLAUSE}}", " AND ".join(where_clauses))
+    df = run_query(sql, params, desk_ids=desk_ids)
+
+    teachers_matched = int(df["teacher_code"].nunique()) if not df.empty else 0
+    total_courses = int(df["courses_taught"].sum()) if not df.empty else 0
+    total_participants = int(df["total_participants"].sum()) if not df.empty else 0
+    avg_per_course = round(total_participants / total_courses, 1) if total_courses > 0 else 0.0
+
+    teachers_resp = dataframe_to_response(
+        df,
+        sql_query=sql,
+        sql_params=params,
+        suggested_chart=ChartSuggestion(
+            chart_type="bar",
+            x_key="teacher_name",
+            y_keys=["total_participants", "courses_taught"],
+            title="Courses & Participants by Base-Apex Teacher",
+        ),
+    )
+    resp = ApexPerformanceResponse(
+        teachers=teachers_resp,
+        summary={
+            "teachers_matched": teachers_matched,
+            "total_courses_taught": total_courses,
+            "total_participants_attended": total_participants,
+            "avg_per_course": avg_per_course,
+        },
+    )
+    _APEX_REPORT_CACHE[cache_key] = (now, resp)
+    return resp
+
+
 @router.get("/reports/teachers/{teacher_code}/details", response_model=TeacherDetailsResponse)
 def get_teacher_details(
     teacher_code: str,
@@ -767,23 +848,33 @@ def search_participants(
     if len(raw) < 2:
         return {"participants": []}
 
-    desk_sql, desk_params = _desk_filter_sql(desk_ids)
-    params: dict[str, Any] = {**desk_params}
+    params: dict[str, Any] = {}
 
     # Avoid multi-column OR + LOWER() which prevents index usage in Postgres 10
     if "@" in raw or ("." in raw and " " not in raw):
         match_clause = "participant_email ILIKE :term"
         params["term"] = f"%{raw}%"
-    elif " " not in raw and any(ch.isdigit() for ch in raw):
-        match_clause = "global_contact_id = :exact_id"
-        params["exact_id"] = raw
+    elif re.fullmatch(r"[\d\s+\-]+", raw):
+        digits = re.sub(r"\D", "", raw)
+        if len(digits) != 10:
+            raise HTTPException(
+                status_code=400,
+                detail="Please enter a 10-digit phone number (without +91 country code).",
+            )
+        match_clause = (
+            "participant_phone IN (:phone_plain, :phone_plus91, :phone_91, :phone_plus91_space, :phone_plus91_dash)"
+        )
+        params["phone_plain"] = digits
+        params["phone_plus91"] = f"+91{digits}"
+        params["phone_91"] = f"91{digits}"
+        params["phone_plus91_space"] = f"+91 {digits}"
+        params["phone_plus91_dash"] = f"+91-{digits}"
     else:
         match_clause = "participant_name ILIKE :term"
         params["term"] = f"%{raw}%"
 
-    where_clauses = [desk_sql, match_clause]
     template = load_query_file("participants_search.sql")
-    sql = template.replace("{{WHERE_CLAUSE}}", " AND ".join(where_clauses))
+    sql = template.replace("{{WHERE_CLAUSE}}", match_clause)
     df = run_query(sql, params, desk_ids=desk_ids)
     return {"participants": dataframe_to_response(df).rows}
 

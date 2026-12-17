@@ -79,6 +79,11 @@ export interface TeacherReportResponse {
   summary: Record<string, string | number | null>;
 }
 
+export interface ApexPerformanceResponse {
+  teachers: DataFrameResponse;
+  summary: Record<string, string | number | null>;
+}
+
 export interface TeacherDetailsResponse {
   personal_details: DataFrameResponse;
   ttc_journey: DataFrameResponse;

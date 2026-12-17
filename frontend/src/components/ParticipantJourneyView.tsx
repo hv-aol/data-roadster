@@ -32,8 +32,14 @@ export function ParticipantJourneyView({ meta }: ParticipantJourneyViewProps) {
 
   const handleSearch = async (searchTerm?: string) => {
     const term = (searchTerm ?? query).trim();
-    if (term.length < 2) {
-      setError("Enter at least 2 characters (name, email, or ID) to search participants.");
+    if (/^[\d\s+\-]+$/.test(term)) {
+      const digits = term.replace(/\D/g, "");
+      if (digits.length !== 10 || term.startsWith("+")) {
+        setError("Please enter a 10-digit phone number (without +91 country code).");
+        return;
+      }
+    } else if (term.length < 2) {
+      setError("Enter at least 2 characters (name, email, or 10-digit phone) to search participants.");
       return;
     }
     setLoadingSearch(true);
@@ -76,7 +82,7 @@ export function ParticipantJourneyView({ meta }: ParticipantJourneyViewProps) {
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search participant by name, email, or contact ID..."
+              placeholder="Search by name, email, or 10-digit phone (without +91)..."
               className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
             />
           </div>
