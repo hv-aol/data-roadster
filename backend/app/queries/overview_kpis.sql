@@ -1,33 +1,29 @@
-WITH event_stats AS (
-    SELECT
-        COUNT(*) AS total_events,
-        COUNT(*) FILTER (WHERE event_start_date <= CURRENT_DATE AND COALESCE(event_end_date, event_start_date) >= CURRENT_DATE) AS ongoing_events,
-        COUNT(*) FILTER (WHERE event_start_date > CURRENT_DATE) AS upcoming_events,
-        COALESCE(SUM(total_registered_participants), 0) AS total_registrations,
-        COALESCE(SUM(new_participants_count), 0) AS total_new_participants,
-        COALESCE(SUM(repeat_participants_count), 0) AS total_repeat_participants
-    FROM v_llm_secure_event_summary
-    WHERE COALESCE(event_status, 'Not Cancelled') != 'Cancelled'
-      AND event_start_date >= (CURRENT_DATE - INTERVAL '1 year')
-),
-teacher_stats AS (
-    SELECT
-        COUNT(DISTINCT teacher_code) AS total_teachers,
-        COUNT(DISTINCT teacher_code) FILTER (WHERE REPLACE(LOWER(COALESCE(employment_type, '')), ' ', '') = 'parttime') AS part_time_or_volunteer_teachers,
-        COUNT(DISTINCT teacher_code) FILTER (WHERE REPLACE(LOWER(COALESCE(employment_type, '')), ' ', '') = 'fulltime') AS full_time_teachers
-    FROM v_llm_secure_teacher_performance
-    WHERE COALESCE(event_status, 'Not Cancelled') != 'Cancelled'
-      AND event_start_date >= (CURRENT_DATE - INTERVAL '1 year')
-)
 SELECT
-    e.total_events,
-    e.ongoing_events,
-    e.upcoming_events,
-    t.total_teachers,
-    t.part_time_or_volunteer_teachers,
-    t.full_time_teachers,
-    e.total_registrations,
-    e.total_new_participants,
-    e.total_repeat_participants
-FROM event_stats e
-CROSS JOIN teacher_stats t
+    COUNT(DISTINCT global_event_id) FILTER (
+        WHERE desk_id = {{CHILD_TEEN_DESK_ID}} AND course_type_code::text IN ({{IP_GENERAL_COURSE_IDS}})
+    ) AS ip_general_courses,
+    COALESCE(SUM(total_registered_participants) FILTER (
+        WHERE desk_id = {{CHILD_TEEN_DESK_ID}} AND course_type_code::text IN ({{IP_GENERAL_COURSE_IDS}})
+    ), 0) AS ip_general_participants,
+    COUNT(DISTINCT global_event_id) FILTER (
+        WHERE desk_id = {{CHILD_TEEN_DESK_ID}} AND course_type_code::text IN ({{IP_VACATION_COURSE_IDS}})
+    ) AS ip_vacation_courses,
+    COALESCE(SUM(total_registered_participants) FILTER (
+        WHERE desk_id = {{CHILD_TEEN_DESK_ID}} AND course_type_code::text IN ({{IP_VACATION_COURSE_IDS}})
+    ), 0) AS ip_vacation_participants,
+    COUNT(DISTINCT global_event_id) FILTER (
+        WHERE desk_id = {{CHILD_TEEN_DESK_ID}} AND course_type_code::text IN ({{IP_COMBINED_COURSE_IDS}})
+    ) AS ip_combined_courses,
+    COALESCE(SUM(total_registered_participants) FILTER (
+        WHERE desk_id = {{CHILD_TEEN_DESK_ID}} AND course_type_code::text IN ({{IP_COMBINED_COURSE_IDS}})
+    ), 0) AS ip_combined_participants,
+    COUNT(DISTINCT global_event_id) FILTER (
+        WHERE desk_id = {{HP_DESK_ID}}
+    ) AS hp_courses,
+    COALESCE(SUM(total_registered_participants) FILTER (
+        WHERE desk_id = {{HP_DESK_ID}}
+    ), 0) AS hp_participants
+FROM v_llm_secure_event_summary
+WHERE COALESCE(event_status, 'Not Cancelled') != 'Cancelled'
+  AND event_start_date >= (CURRENT_DATE - INTERVAL '3 months')
+  AND event_start_date <= CURRENT_DATE

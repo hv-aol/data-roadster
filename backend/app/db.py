@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 import csv
+from decimal import Decimal
 import io
 import logging
 import math
@@ -195,14 +196,20 @@ def _infer_column_type(series: pd.Series) -> str:
     if pd.api.types.is_datetime64_any_dtype(series):
         return "date"
     non_null = series.dropna()
-    if not non_null.empty and isinstance(non_null.iloc[0], (date, datetime)):
-        return "date"
+    if not non_null.empty:
+        sample = non_null.iloc[0]
+        if isinstance(sample, (int, float, Decimal)):
+            return "number"
+        if isinstance(sample, (date, datetime)):
+            return "date"
     return "string"
 
 
 def _serialize_value(val: Any) -> Any:
     if val is None:
         return None
+    if isinstance(val, Decimal):
+        return int(val) if val == val.to_integral_value() else float(val)
     if isinstance(val, float) and (math.isnan(val) or math.isinf(val)):
         return None
     if pd.isna(val):

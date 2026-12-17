@@ -1,6 +1,7 @@
 SELECT
     global_event_id,
     program_id,
+    COALESCE(course_type_id, course_type_code) AS course_type_id,
     course_event_name,
     COALESCE(course_name, course_label, course_type_code) AS course_type,
     course_category,

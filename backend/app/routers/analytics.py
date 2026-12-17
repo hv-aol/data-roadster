@@ -12,6 +12,14 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from ..auth import AuthenticatedUser, get_current_user
+from ..constants import (
+    CHILD_TEEN_DESK_ID,
+    HP_DESK_ID,
+    IP_COMBINED_COURSE_IDS,
+    IP_GENERAL_COURSE_IDS,
+    IP_VACATION_COURSE_IDS,
+    sql_string_list,
+)
 from ..db import (
     dataframe_to_response,
     get_backend_mode,
@@ -159,6 +167,55 @@ def get_metadata(user: AuthenticatedUser = Depends(get_current_user)) -> dict[st
     return _compute_meta(user.desk_ids, user_name=user.user_name)
 
 
+def _compute_desk_bucket_metrics(
+    df: pd.DataFrame,
+    *,
+    course_col: str,
+    secondary_agg: tuple[str, str],
+    primary_col: str,
+    primary_agg: str,
+) -> dict[str, int]:
+    """Compute IP General, IP Vacation, IP Combined, and HP bucket metrics from a DataFrame."""
+    if df.empty:
+        return {
+            "ip_general_primary": 0,
+            "ip_general_secondary": 0,
+            "ip_vacation_primary": 0,
+            "ip_vacation_secondary": 0,
+            "ip_combined_primary": 0,
+            "ip_combined_secondary": 0,
+            "hp_primary": 0,
+            "hp_secondary": 0,
+        }
+
+    cids = df[course_col].astype(str).str.strip().str.removesuffix(".0")
+    desks = pd.to_numeric(df["desk_id"], errors="coerce")
+    sec_col, sec_fn = secondary_agg
+
+    def _agg(sub: pd.DataFrame) -> tuple[int, int]:
+        if sub.empty:
+            return 0, 0
+        p_val = int(sub[primary_col].nunique()) if primary_agg == "nunique" else int(sub[primary_col].sum())
+        s_val = int(sub[sec_col].nunique()) if sec_fn == "nunique" else int(sub[sec_col].sum())
+        return p_val, s_val
+
+    ip_gen_p, ip_gen_s = _agg(df[(desks == CHILD_TEEN_DESK_ID) & cids.isin(IP_GENERAL_COURSE_IDS)])
+    ip_vac_p, ip_vac_s = _agg(df[(desks == CHILD_TEEN_DESK_ID) & cids.isin(IP_VACATION_COURSE_IDS)])
+    ip_comb_p, ip_comb_s = _agg(df[(desks == CHILD_TEEN_DESK_ID) & cids.isin(IP_COMBINED_COURSE_IDS)])
+    hp_p, hp_s = _agg(df[desks == HP_DESK_ID])
+
+    return {
+        "ip_general_primary": ip_gen_p,
+        "ip_general_secondary": ip_gen_s,
+        "ip_vacation_primary": ip_vac_p,
+        "ip_vacation_secondary": ip_vac_s,
+        "ip_combined_primary": ip_comb_p,
+        "ip_combined_secondary": ip_comb_s,
+        "hp_primary": hp_p,
+        "hp_secondary": hp_s,
+    }
+
+
 def _compute_overview(desk_ids: list[int]) -> dict[str, Any]:
     cache_key = (get_backend_mode(), tuple(sorted(desk_ids)))
     now = time.monotonic()
@@ -166,15 +223,22 @@ def _compute_overview(desk_ids: list[int]) -> dict[str, Any]:
     if cached and (now - cached[0]) < _OVERVIEW_TTL_SECONDS:
         return cached[1]
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        f_kpis = pool.submit(contextvars.copy_context().run, run_query, load_query_file("overview_kpis.sql"), desk_ids=desk_ids)
+    kpis_sql = (
+        load_query_file("overview_kpis.sql")
+        .replace("{{CHILD_TEEN_DESK_ID}}", str(CHILD_TEEN_DESK_ID))
+        .replace("{{HP_DESK_ID}}", str(HP_DESK_ID))
+        .replace("{{IP_GENERAL_COURSE_IDS}}", sql_string_list(IP_GENERAL_COURSE_IDS))
+        .replace("{{IP_VACATION_COURSE_IDS}}", sql_string_list(IP_VACATION_COURSE_IDS))
+        .replace("{{IP_COMBINED_COURSE_IDS}}", sql_string_list(IP_COMBINED_COURSE_IDS))
+    )
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        f_kpis = pool.submit(contextvars.copy_context().run, run_query, kpis_sql, desk_ids=desk_ids)
         f_desk = pool.submit(contextvars.copy_context().run, run_query, load_query_file("overview_desk_breakdown.sql"), desk_ids=desk_ids)
-        f_trend = pool.submit(contextvars.copy_context().run, run_query, load_query_file("overview_monthly_trend.sql"), desk_ids=desk_ids)
         f_apex = pool.submit(contextvars.copy_context().run, run_query, load_query_file("overview_apex_distribution.sql"), desk_ids=desk_ids)
 
         kpis_df = f_kpis.result()
         desk_df = f_desk.result()
-        trend_df = f_trend.result()
         apex_df = f_apex.result()
 
     kpis = dataframe_to_response(kpis_df).rows[0]
@@ -186,16 +250,7 @@ def _compute_overview(desk_ids: list[int]) -> dict[str, Any]:
                 chart_type="bar",
                 x_key="desk_name",
                 y_keys=["total_registrations", "events_count"],
-                title="Events & Registrations by Desk",
-            ),
-        ).model_dump(),
-        "monthly_trend": dataframe_to_response(
-            trend_df,
-            suggested_chart=ChartSuggestion(
-                chart_type="area",
-                x_key="month",
-                y_keys=["new_participants", "repeat_participants"],
-                title="Monthly New vs Repeat Participants",
+                title="All Courses: Events & Registrations by Desk (Last 3M)",
             ),
         ).model_dump(),
         "apex_distribution": dataframe_to_response(
@@ -204,7 +259,7 @@ def _compute_overview(desk_ids: list[int]) -> dict[str, Any]:
                 chart_type="pie",
                 x_key="apex_name",
                 y_keys=["total_registrations"],
-                title="Registrations by Apex",
+                title="All Assigned Desks: Registrations by Apex (Last 3M)",
             ),
         ).model_dump(),
     }
@@ -233,8 +288,12 @@ def _default_one_year_window() -> tuple[date, date]:
 
 
 def warm_caches_for_desks(desk_sets: list[list[int]] | None = None) -> None:
-    targets = desk_sets or [[1, 22], [1], [22]]
-    default_from, default_to = _default_one_year_window()
+    targets = desk_sets or [
+        [CHILD_TEEN_DESK_ID, HP_DESK_ID],
+        [CHILD_TEEN_DESK_ID],
+        [HP_DESK_ID],
+    ]
+    default_from, default_to = _default_months_window(3)
     for d_ids in targets:
         try:
             _logger.info("Pre-warming caches for desk_ids=%s", d_ids)
@@ -339,6 +398,16 @@ def _compute_teacher_report(req: TeacherReportRequest, desk_ids: list[int]) -> T
     teachers_matched = int(events_df["teacher_code"].nunique()) if not events_df.empty else 0
     avg_per_course = round(total_participants / total_courses, 1) if total_courses > 0 else 0.0
 
+    buckets = _compute_desk_bucket_metrics(
+        events_df,
+        course_col="course_type_id",
+        primary_col="teacher_code",
+        primary_agg="nunique",
+        secondary_agg=("program_id", "nunique"),
+    )
+
+    events_display_df = events_df.drop(columns=["desk_id"], errors="ignore")
+
     if not events_df.empty:
         teacher_summary_df = (
             events_df.groupby(["teacher_code", "teacher_name"], as_index=False, dropna=False)
@@ -385,7 +454,7 @@ def _compute_teacher_report(req: TeacherReportRequest, desk_ids: list[int]) -> T
         ),
     )
     events_resp = dataframe_to_response(
-        events_df,
+        events_display_df,
         sql_query=events_sql,
         sql_params=params,
         suggested_chart=ChartSuggestion(
@@ -404,6 +473,14 @@ def _compute_teacher_report(req: TeacherReportRequest, desk_ids: list[int]) -> T
             "total_courses_taught": total_courses,
             "total_participants_attended": total_participants,
             "avg_per_course": avg_per_course,
+            "ip_general_teachers": buckets["ip_general_primary"],
+            "ip_general_courses": buckets["ip_general_secondary"],
+            "ip_vacation_teachers": buckets["ip_vacation_primary"],
+            "ip_vacation_courses": buckets["ip_vacation_secondary"],
+            "ip_combined_teachers": buckets["ip_combined_primary"],
+            "ip_combined_courses": buckets["ip_combined_secondary"],
+            "hp_teachers": buckets["hp_primary"],
+            "hp_courses": buckets["hp_secondary"],
         },
     )
     _TEACHER_REPORT_CACHE[cache_key] = (now, resp)
@@ -604,7 +681,7 @@ def _compute_courses_report(
         where_clauses.append("event_start_date >= :date_from")
         params["date_from"] = date_from
     if date_to:
-        where_clauses.append("event_end_date <= :date_to")
+        where_clauses.append("event_start_date <= :date_to")
         params["date_to"] = date_to
     if search and search.strip():
         where_clauses.append("(LOWER(course_event_name) LIKE :search OR LOWER(program_id) LIKE :search)")
@@ -614,14 +691,33 @@ def _compute_courses_report(
     sql = template.replace("{{WHERE_CLAUSE}}", " AND ".join(where_clauses))
     df = run_query(sql, params, desk_ids=desk_ids)
 
+    active_df = df[df["event_status"].fillna("Not Cancelled") != "Cancelled"] if not df.empty else df
+    buckets = _compute_desk_bucket_metrics(
+        active_df,
+        course_col="course_type_id",
+        primary_col="global_event_id",
+        primary_agg="nunique",
+        secondary_agg=("total_registered_participants", "sum"),
+    )
+
+    display_df = df.drop(columns=["course_type_id"], errors="ignore")
+
     summary = {
         "total_events": int(len(df)),
         "total_registrations": int(df["total_registered_participants"].sum()) if not df.empty else 0,
         "new_participants": int(df["new_participants_count"].sum()) if not df.empty else 0,
         "repeat_participants": int(df["repeat_participants_count"].sum()) if not df.empty else 0,
+        "ip_general_courses": buckets["ip_general_primary"],
+        "ip_general_participants": buckets["ip_general_secondary"],
+        "ip_vacation_courses": buckets["ip_vacation_primary"],
+        "ip_vacation_participants": buckets["ip_vacation_secondary"],
+        "ip_combined_courses": buckets["ip_combined_primary"],
+        "ip_combined_participants": buckets["ip_combined_secondary"],
+        "hp_courses": buckets["hp_primary"],
+        "hp_participants": buckets["hp_secondary"],
     }
     resp = dataframe_to_response(
-        df,
+        display_df,
         sql_query=sql,
         sql_params=params,
         suggested_chart=ChartSuggestion(
@@ -760,7 +856,6 @@ async def run_nlp_query(
     req: NLPQueryRequest,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> NLPQueryResponse:
-    _require_power_user(user)
     desk_ids = user.desk_ids
     try:
         return await execute_nlp_query(
@@ -795,7 +890,6 @@ def flag_semantic_cache_entry(
     req: SemanticCacheFlagRequest | None = Body(default=None),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _require_power_user(user)
     note = req.note.strip() if req and req.note else None
     ok = get_semantic_cache().set_status(
         cache_id,
@@ -814,7 +908,6 @@ def list_semantic_cache(
     search: str | None = Query(default=None),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _require_power_user(user)
     schema_hash = compute_schema_hash(get_live_schema_context())
     entries = get_semantic_cache().list_entries(status=status, search=search)
     return {"current_schema_hash": schema_hash, "entries": entries}

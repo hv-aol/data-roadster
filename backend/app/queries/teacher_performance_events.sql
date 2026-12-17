@@ -10,6 +10,7 @@ SELECT
     v.event_district,
     v.event_state,
     v.apex_name,
+    v.desk_id,
     v.desk_name,
     v.participants_attended
 FROM v_llm_secure_teacher_performance v

@@ -14,6 +14,57 @@ const PALETTE = [
   "#f97316",
 ];
 
+const STATE_ABBR: Record<string, string> = {
+  "andhra pradesh": "AP",
+  "arunachal pradesh": "AR",
+  assam: "AS",
+  bihar: "BR",
+  chhattisgarh: "CG",
+  goa: "GA",
+  gujarat: "GJ",
+  haryana: "HR",
+  "himachal pradesh": "HP",
+  jharkhand: "JH",
+  karnataka: "KA",
+  kerala: "KL",
+  "madhya pradesh": "MP",
+  maharashtra: "MH",
+  manipur: "MN",
+  meghalaya: "ML",
+  mizoram: "MZ",
+  nagaland: "NL",
+  odisha: "OD",
+  orissa: "OD",
+  punjab: "PB",
+  rajasthan: "RJ",
+  sikkim: "SK",
+  "tamil nadu": "TN",
+  telangana: "TG",
+  tripura: "TR",
+  "uttar pradesh": "UP",
+  uttarakhand: "UK",
+  "west bengal": "WB",
+  delhi: "DL",
+  "new delhi": "DL",
+  chandigarh: "CH",
+  puducherry: "PY",
+  "jammu & kashmir": "JK",
+  "jammu and kashmir": "JK",
+  ladakh: "LA",
+};
+
+function abbreviateGeoLabel(raw: string): string {
+  const trimmed = raw.replace(/\s+apex$/i, "").trim();
+  const lower = trimmed.toLowerCase();
+  if (STATE_ABBR[lower]) return STATE_ABBR[lower];
+  for (const [stateName, abbr] of Object.entries(STATE_ABBR)) {
+    if (lower.startsWith(`${stateName} `)) {
+      return `${abbr} ${trimmed.slice(stateName.length).trim()}`;
+    }
+  }
+  return trimmed;
+}
+
 function formatLabel(col: string): string {
   return col
     .replace(/_/g, " ")
@@ -101,28 +152,66 @@ export function GraphStudio({ data, title, height = 340, compact = false }: Grap
         curr.count += 1;
         aggMap.set(label, curr);
       }
-      const pieData = Array.from(aggMap.entries()).map(([name, stats]) => ({
-        name,
-        value: aggMode === "avg" ? Number((stats.sum / stats.count).toFixed(2)) : Number(stats.sum.toFixed(2)),
-      }));
+      const TOP_LABELED_SLICES = 6;
+      const pieData = Array.from(aggMap.entries())
+        .map(([name, stats]) => ({
+          name,
+          value: aggMode === "avg" ? Number((stats.sum / stats.count).toFixed(2)) : Number(stats.sum.toFixed(2)),
+        }))
+        .sort((a, b) => b.value - a.value)
+        .map((item, idx) => ({
+          ...item,
+          label: { show: idx < TOP_LABELED_SLICES },
+          labelLine: { show: idx < TOP_LABELED_SLICES },
+        }));
+
+      const isGeoAxis = xKey.includes("apex") || xKey.includes("state");
 
       return {
         color: PALETTE,
-        tooltip: { trigger: "item", confine: true },
-        legend: { bottom: 0, type: "scroll", textStyle: { color: "#475569", fontSize: 12 } },
-        title: {
-          text: activeTitle,
-          left: 0,
-          textStyle: { fontSize: 14, fontWeight: 600, color: "#0f172a" },
+        tooltip: {
+          trigger: "item",
+          confine: true,
+          formatter: "{a}<br/>{b}: {c} ({d}%)",
         },
+        legend: {
+          show: false,
+        },
+        title: [
+          {
+            text: activeTitle,
+            left: 0,
+            top: 0,
+            textStyle: { fontSize: 14, fontWeight: 600, color: "#0f172a" },
+          },
+          {
+            text: isGeoAxis ? "Registration %" : formatLabel(targetY),
+            left: "center",
+            bottom: 2,
+            textStyle: { fontSize: 12, fontWeight: 500, color: "#64748b" },
+          },
+        ],
         series: [
           {
             name: formatLabel(targetY),
             type: "pie",
-            radius: ["42%", "70%"],
-            center: ["50%", "48%"],
+            radius: ["38%", "64%"],
+            center: ["50%", "50%"],
+            avoidLabelOverlap: true,
+            labelLayout: { hideOverlap: true },
             itemStyle: { borderRadius: 6, borderColor: "#ffffff", borderWidth: 2 },
-            label: { formatter: "{b}: {d}%", color: "#334155", fontSize: 11 },
+            label: {
+              show: true,
+              formatter: (p: { name: string; percent: number }) =>
+                `${isGeoAxis ? abbreviateGeoLabel(p.name) : p.name} ${Math.round(p.percent)}%`,
+              color: "#334155",
+              fontSize: 10,
+            },
+            labelLine: {
+              show: true,
+              length: 8,
+              length2: 6,
+            },
             data: pieData,
           },
         ],
@@ -275,6 +364,8 @@ export function GraphStudio({ data, title, height = 340, compact = false }: Grap
           rotate: xLabels.length > 7 ? 24 : 0,
           width: 110,
           overflow: "truncate",
+          formatter: (val: string) =>
+            xKey.includes("apex") || xKey.includes("state") ? abbreviateGeoLabel(val) : val,
         },
         axisLine: { lineStyle: { color: "#e2e8f0" } },
       },

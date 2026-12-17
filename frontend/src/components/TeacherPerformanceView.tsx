@@ -9,17 +9,18 @@ import { GraphStudio } from "./GraphStudio";
 interface TeacherPerformanceViewProps {
   meta: MetaResponse | null;
   isActive?: boolean;
+  deskIds?: number[];
 }
 
 function getDefaultDates() {
   const today = new Date();
-  const oneYearAgo = new Date(today);
-  oneYearAgo.setFullYear(today.getFullYear() - 1);
+  const threeMonthsAgo = new Date(today);
+  threeMonthsAgo.setMonth(today.getMonth() - 3);
   const fmt = (d: Date) => d.toISOString().slice(0, 10);
-  return { from: fmt(oneYearAgo), to: fmt(today) };
+  return { from: fmt(threeMonthsAgo), to: fmt(today) };
 }
 
-export function TeacherPerformanceView({ meta, isActive = true }: TeacherPerformanceViewProps) {
+export function TeacherPerformanceView({ meta, isActive = true, deskIds }: TeacherPerformanceViewProps) {
   const defaults = getDefaultDates();
   const hasLoadedRef = useRef(false);
   const [codesInput, setCodesInput] = useState("");
@@ -323,32 +324,100 @@ export function TeacherPerformanceView({ meta, isActive = true }: TeacherPerform
               </div>
             )}
 
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-              <p className="text-[11px] font-medium text-slate-500">Teachers Matched</p>
-              <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
-                {data.summary.teachers_matched}
-              </p>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-              <p className="text-[11px] font-medium text-slate-500">Courses Taught</p>
-              <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
-                {data.summary.total_courses_taught}
-              </p>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-              <p className="text-[11px] font-medium text-slate-500">Participants Attended</p>
-              <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
-                {data.summary.total_participants_attended}
-              </p>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-              <p className="text-[11px] font-medium text-slate-500">Avg / Course</p>
-              <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
-                {data.summary.avg_per_course ?? "—"}
-              </p>
-            </div>
-          </div>
+          {(() => {
+            const activeDesks = deskIds ?? meta?.active_desk_ids ?? [];
+            const hasIp = activeDesks.includes(1);
+            const hasHp = activeDesks.includes(22);
+
+            const kpiCards: { label: string; value: number; sub: string }[] = [];
+            if (hasIp && hasHp) {
+              kpiCards.push(
+                {
+                  label: "IP (General + Vacation) · Teachers",
+                  value: Number(data.summary.ip_combined_teachers ?? 0),
+                  sub: "Child & Teen Desk",
+                },
+                {
+                  label: "IP (General + Vacation) · Courses",
+                  value: Number(data.summary.ip_combined_courses ?? 0),
+                  sub: "Child & Teen Desk",
+                },
+                {
+                  label: "HP (All Courses) · Teachers",
+                  value: Number(data.summary.hp_teachers ?? 0),
+                  sub: "HP Desk",
+                },
+                {
+                  label: "HP (All Courses) · Courses",
+                  value: Number(data.summary.hp_courses ?? 0),
+                  sub: "HP Desk",
+                },
+              );
+            } else if (hasIp) {
+              kpiCards.push(
+                {
+                  label: "IP General · Teachers",
+                  value: Number(data.summary.ip_general_teachers ?? 0),
+                  sub: "Child & Teen Desk",
+                },
+                {
+                  label: "IP General · Courses",
+                  value: Number(data.summary.ip_general_courses ?? 0),
+                  sub: "Child & Teen Desk",
+                },
+                {
+                  label: "IP Vacation · Teachers",
+                  value: Number(data.summary.ip_vacation_teachers ?? 0),
+                  sub: "Child & Teen Desk",
+                },
+                {
+                  label: "IP Vacation · Courses",
+                  value: Number(data.summary.ip_vacation_courses ?? 0),
+                  sub: "Child & Teen Desk",
+                },
+              );
+            } else if (hasHp) {
+              kpiCards.push(
+                {
+                  label: "HP (All Courses) · Teachers",
+                  value: Number(data.summary.hp_teachers ?? 0),
+                  sub: "HP Desk",
+                },
+                {
+                  label: "HP (All Courses) · Courses",
+                  value: Number(data.summary.hp_courses ?? 0),
+                  sub: "HP Desk",
+                },
+              );
+            } else {
+              kpiCards.push(
+                {
+                  label: "Teachers Matched",
+                  value: Number(data.summary.teachers_matched ?? 0),
+                  sub: "Active filters",
+                },
+                {
+                  label: "Courses Taught",
+                  value: Number(data.summary.total_courses_taught ?? 0),
+                  sub: "Active filters",
+                },
+              );
+            }
+
+            return (
+              <div className={`grid grid-cols-2 gap-3 ${kpiCards.length >= 4 ? "sm:grid-cols-4" : ""}`}>
+                {kpiCards.map((card) => (
+                  <div key={card.label} className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+                    <p className="text-[11px] font-medium text-slate-500">{card.label}</p>
+                    <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
+                      {card.value.toLocaleString()}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-400">{card.sub}</p>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
 
           <GraphStudio data={data.summary_by_course_type} height={320} />
           <DataTable

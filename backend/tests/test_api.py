@@ -60,10 +60,20 @@ def test_overview_kpis_and_dataframes():
         res = client.get("/api/overview")
         assert res.status_code == 200
         data = res.json()
-        assert 0 < data["kpis"]["total_events"] <= 68
-        assert data["kpis"]["total_teachers"] == 24
-        assert data["desk_breakdown"]["row_count"] == 2
-        assert data["monthly_trend"]["row_count"] > 0
+        for key in (
+            "ip_general_courses",
+            "ip_general_participants",
+            "ip_vacation_courses",
+            "ip_vacation_participants",
+            "ip_combined_courses",
+            "ip_combined_participants",
+            "hp_courses",
+            "hp_participants",
+        ):
+            assert key in data["kpis"]
+            assert data["kpis"][key] >= 0
+        assert data["desk_breakdown"]["row_count"] >= 1
+        assert data["apex_distribution"]["row_count"] >= 1
 
 
 def test_teacher_performance_and_csv_export():
@@ -349,16 +359,11 @@ def test_sql_ast_allowlist_and_semantic_cache_flow(tmp_path: Path, monkeypatch: 
         deleted = client.delete(f"/api/nlp/cache/{entry_id}")
         assert deleted.status_code == 200
 
-        # Regular user ('ct_analyst', role='user') gets 403 on power_user/admin endpoints
+        # Regular user ('ct_analyst', role='user') gets 403 on Inactive Teachers,
+        # but can access AI/NLP & Semantic Cache (saving as pending_review)
         _login(client, "ct_analyst", "ct123")
         assert client.post("/api/reports/teachers/inactive", json={"course_type_ids": ["CT-EXP"]}).status_code == 403
-        assert client.post("/api/nlp/query", json={"question": "Top 5 desks by events", "llm_endpoint": "http://mock.local/llm"}).status_code == 403
-        assert client.get("/api/nlp/cache").status_code == 403
 
-        # Power user: LLM query saves as pending_review (not served by cache until admin approves)
-        from app.auth import register_user
-        assert register_user("power_analyst", "power123", "1", role="power_user")
-        _login(client, "power_analyst", "power123")
         analyst_res = client.post(
             "/api/nlp/query",
             json={"question": "Top 5 desks by events", "llm_endpoint": "http://mock.local/llm"},
@@ -367,7 +372,7 @@ def test_sql_ast_allowlist_and_semantic_cache_flow(tmp_path: Path, monkeypatch: 
         pending_id = analyst_res.json()["cache_id"]
         assert pending_id is not None
 
-        # Power user can view cache & suggest review, but gets 403 on edit/test/delete
+        # Non-admin can view cache & suggest review, but gets 403 on edit/test/delete
         listed_user = client.get("/api/nlp/cache")
         assert listed_user.status_code == 200
         assert listed_user.json()["entries"][0]["status"] == "pending_review"
@@ -379,3 +384,9 @@ def test_sql_ast_allowlist_and_semantic_cache_flow(tmp_path: Path, monkeypatch: 
         assert client.put(f"/api/nlp/cache/{pending_id}", json={"status": "active"}).status_code == 403
         assert client.post("/api/nlp/cache/test", json={"sql_template": "SELECT 1 FROM v_llm_secure_event_summary"}).status_code == 403
         assert client.delete(f"/api/nlp/cache/{pending_id}").status_code == 403
+
+        # Power user can access Inactive Teachers
+        from app.auth import register_user
+        assert register_user("power_analyst", "power123", "1", role="power_user")
+        _login(client, "power_analyst", "power123")
+        assert client.post("/api/reports/teachers/inactive", json={"course_type_ids": ["CT-EXP"]}).status_code == 200

@@ -1,14 +1,15 @@
-import { BookOpen, GraduationCap, Repeat, Users } from "lucide-react";
+import { BookOpen, Users } from "lucide-react";
 import type { OverviewResponse } from "../types";
 import { GraphStudio } from "./GraphStudio";
 
 interface OverviewViewProps {
   overview: OverviewResponse | null;
   loading: boolean;
+  deskIds: number[];
   onNavigate: (tab: "teachers" | "courses" | "participants" | "nlp") => void;
 }
 
-export function OverviewView({ overview, loading, onNavigate }: OverviewViewProps) {
+export function OverviewView({ overview, loading, deskIds, onNavigate }: OverviewViewProps) {
   if (loading || !overview) {
     return (
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -20,45 +21,114 @@ export function OverviewView({ overview, loading, onNavigate }: OverviewViewProp
   }
 
   const { kpis } = overview;
+  const hasIp = deskIds.includes(1);
+  const hasHp = deskIds.includes(22);
 
-  const cards = [
-    {
-      label: "Total Events",
-      value: kpis.total_events,
-      sub: `${kpis.ongoing_events} ongoing · ${kpis.upcoming_events} upcoming`,
-      icon: BookOpen,
-      color: "text-indigo-600 bg-indigo-50",
-      target: "courses" as const,
-    },
-    {
-      label: "Active Teachers",
-      value: kpis.total_teachers,
-      sub: `${kpis.part_time_or_volunteer_teachers} part-time · ${kpis.full_time_teachers} full-time`,
-      icon: GraduationCap,
-      color: "text-emerald-600 bg-emerald-50",
-      target: "teachers" as const,
-    },
-    {
-      label: "Total Registrations",
-      value: kpis.total_registrations,
-      sub: `${kpis.total_new_participants} new participants`,
-      icon: Users,
-      color: "text-amber-600 bg-amber-50",
-      target: "participants" as const,
-    },
-    {
-      label: "Repeat Participants",
-      value: kpis.total_repeat_participants,
-      sub: "Explore with Ad-Hoc NLP",
-      icon: Repeat,
-      color: "text-violet-600 bg-violet-50",
-      target: "nlp" as const,
-    },
-  ];
+  type CardItem = {
+    label: string;
+    value: number;
+    sub: string;
+    icon: typeof BookOpen;
+    color: string;
+    target: "courses" | "participants";
+  };
+
+  const cards: CardItem[] = [];
+
+  if (hasIp && hasHp) {
+    cards.push(
+      {
+        label: "IP (General + Vacation) · Courses",
+        value: Number(kpis.ip_combined_courses ?? 0),
+        sub: "Child & Teen Desk · Last 3 months",
+        icon: BookOpen,
+        color: "text-indigo-600 bg-indigo-50",
+        target: "courses",
+      },
+      {
+        label: "IP (General + Vacation) · Participants",
+        value: Number(kpis.ip_combined_participants ?? 0),
+        sub: "Child & Teen Desk · Last 3 months",
+        icon: Users,
+        color: "text-emerald-600 bg-emerald-50",
+        target: "participants",
+      },
+      {
+        label: "HP (All Courses) · Courses",
+        value: Number(kpis.hp_courses ?? 0),
+        sub: "HP Desk · Last 3 months",
+        icon: BookOpen,
+        color: "text-amber-600 bg-amber-50",
+        target: "courses",
+      },
+      {
+        label: "HP (All Courses) · Participants",
+        value: Number(kpis.hp_participants ?? 0),
+        sub: "HP Desk · Last 3 months",
+        icon: Users,
+        color: "text-violet-600 bg-violet-50",
+        target: "participants",
+      },
+    );
+  } else if (hasIp) {
+    cards.push(
+      {
+        label: "IP General · Courses",
+        value: Number(kpis.ip_general_courses ?? 0),
+        sub: "Child & Teen Desk · Last 3 months",
+        icon: BookOpen,
+        color: "text-indigo-600 bg-indigo-50",
+        target: "courses",
+      },
+      {
+        label: "IP General · Participants",
+        value: Number(kpis.ip_general_participants ?? 0),
+        sub: "Child & Teen Desk · Last 3 months",
+        icon: Users,
+        color: "text-emerald-600 bg-emerald-50",
+        target: "participants",
+      },
+      {
+        label: "IP Vacation · Courses",
+        value: Number(kpis.ip_vacation_courses ?? 0),
+        sub: "Child & Teen Desk · Last 3 months",
+        icon: BookOpen,
+        color: "text-amber-600 bg-amber-50",
+        target: "courses",
+      },
+      {
+        label: "IP Vacation · Participants",
+        value: Number(kpis.ip_vacation_participants ?? 0),
+        sub: "Child & Teen Desk · Last 3 months",
+        icon: Users,
+        color: "text-violet-600 bg-violet-50",
+        target: "participants",
+      },
+    );
+  } else if (hasHp) {
+    cards.push(
+      {
+        label: "HP (All Courses) · Courses",
+        value: Number(kpis.hp_courses ?? 0),
+        sub: "HP Desk · Last 3 months",
+        icon: BookOpen,
+        color: "text-indigo-600 bg-indigo-50",
+        target: "courses",
+      },
+      {
+        label: "HP (All Courses) · Participants",
+        value: Number(kpis.hp_participants ?? 0),
+        sub: "HP Desk · Last 3 months",
+        icon: Users,
+        color: "text-emerald-600 bg-emerald-50",
+        target: "participants",
+      },
+    );
+  }
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className={`grid grid-cols-1 gap-4 sm:grid-cols-2 ${cards.length >= 4 ? "xl:grid-cols-4" : ""}`}>
         {cards.map((card) => {
           const Icon = card.icon;
           return (
@@ -72,7 +142,7 @@ export function OverviewView({ overview, loading, onNavigate }: OverviewViewProp
                 <div>
                   <p className="text-xs font-medium text-slate-500">{card.label}</p>
                   <p className="mt-1.5 text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
-                    {card.value}
+                    {card.value.toLocaleString()}
                   </p>
                 </div>
                 <div className={`rounded-lg p-2 ${card.color}`}>
@@ -89,8 +159,6 @@ export function OverviewView({ overview, loading, onNavigate }: OverviewViewProp
         <GraphStudio data={overview.desk_breakdown} height={310} compact />
         <GraphStudio data={overview.apex_distribution} height={310} compact />
       </div>
-
-      <GraphStudio data={overview.monthly_trend} height={330} />
     </div>
   );
 }

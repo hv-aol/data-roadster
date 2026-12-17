@@ -9,17 +9,18 @@ import { GraphStudio } from "./GraphStudio";
 interface CourseExplorerViewProps {
   meta: MetaResponse | null;
   isActive?: boolean;
+  deskIds?: number[];
 }
 
 function getDefaultDates() {
   const today = new Date();
-  const oneYearAgo = new Date(today);
-  oneYearAgo.setFullYear(today.getFullYear() - 1);
+  const threeMonthsAgo = new Date(today);
+  threeMonthsAgo.setMonth(today.getMonth() - 3);
   const fmt = (d: Date) => d.toISOString().slice(0, 10);
-  return { from: fmt(oneYearAgo), to: fmt(today) };
+  return { from: fmt(threeMonthsAgo), to: fmt(today) };
 }
 
-export function CourseExplorerView({ meta, isActive = true }: CourseExplorerViewProps) {
+export function CourseExplorerView({ meta, isActive = true, deskIds }: CourseExplorerViewProps) {
   const defaults = getDefaultDates();
   const hasLoadedRef = useRef(false);
   const [apexName, setApexName] = useState("");
@@ -101,7 +102,7 @@ export function CourseExplorerView({ meta, isActive = true }: CourseExplorerView
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <MapPin className="h-4 w-4 text-indigo-600" />
-            <h2 className="text-sm font-semibold text-slate-900">Event & Course Explorer</h2>
+            <h2 className="text-sm font-semibold text-slate-900">Course Explorer</h2>
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -210,7 +211,7 @@ export function CourseExplorerView({ meta, isActive = true }: CourseExplorerView
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600">End Date To</label>
+            <label className="mb-1 block text-xs font-medium text-slate-600">Start Date To</label>
             <input
               type="date"
               value={dateTo}
@@ -240,34 +241,100 @@ export function CourseExplorerView({ meta, isActive = true }: CourseExplorerView
 
       {data && (
         <>
-          {data.summary && (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-                <p className="text-[11px] font-medium text-slate-500">Events Matched</p>
-                <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
-                  {data.summary.total_events}
-                </p>
+          {data.summary && (() => {
+            const activeDesks = deskIds ?? meta?.active_desk_ids ?? [];
+            const hasIp = activeDesks.includes(1);
+            const hasHp = activeDesks.includes(22);
+
+            const kpiCards: { label: string; value: number; sub: string }[] = [];
+            if (hasIp && hasHp) {
+              kpiCards.push(
+                {
+                  label: "IP (General + Vacation) · Courses",
+                  value: Number(data.summary.ip_combined_courses ?? 0),
+                  sub: "Child & Teen Desk",
+                },
+                {
+                  label: "IP (General + Vacation) · Participants",
+                  value: Number(data.summary.ip_combined_participants ?? 0),
+                  sub: "Child & Teen Desk",
+                },
+                {
+                  label: "HP (All Courses) · Courses",
+                  value: Number(data.summary.hp_courses ?? 0),
+                  sub: "HP Desk",
+                },
+                {
+                  label: "HP (All Courses) · Participants",
+                  value: Number(data.summary.hp_participants ?? 0),
+                  sub: "HP Desk",
+                },
+              );
+            } else if (hasIp) {
+              kpiCards.push(
+                {
+                  label: "IP General · Courses",
+                  value: Number(data.summary.ip_general_courses ?? 0),
+                  sub: "Child & Teen Desk",
+                },
+                {
+                  label: "IP General · Participants",
+                  value: Number(data.summary.ip_general_participants ?? 0),
+                  sub: "Child & Teen Desk",
+                },
+                {
+                  label: "IP Vacation · Courses",
+                  value: Number(data.summary.ip_vacation_courses ?? 0),
+                  sub: "Child & Teen Desk",
+                },
+                {
+                  label: "IP Vacation · Participants",
+                  value: Number(data.summary.ip_vacation_participants ?? 0),
+                  sub: "Child & Teen Desk",
+                },
+              );
+            } else if (hasHp) {
+              kpiCards.push(
+                {
+                  label: "HP (All Courses) · Courses",
+                  value: Number(data.summary.hp_courses ?? 0),
+                  sub: "HP Desk",
+                },
+                {
+                  label: "HP (All Courses) · Participants",
+                  value: Number(data.summary.hp_participants ?? 0),
+                  sub: "HP Desk",
+                },
+              );
+            } else {
+              kpiCards.push(
+                {
+                  label: "Courses Matched",
+                  value: Number(data.summary.total_events ?? 0),
+                  sub: "Active filters",
+                },
+                {
+                  label: "Participants",
+                  value: Number(data.summary.total_registrations ?? 0),
+                  sub: "Active filters",
+                },
+              );
+            }
+
+            return (
+              <div className={`grid grid-cols-2 gap-3 ${kpiCards.length >= 4 ? "sm:grid-cols-4" : ""}`}>
+                {kpiCards.map((card) => (
+                  <div key={card.label} className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+                    <p className="text-[11px] font-medium text-slate-500">{card.label}</p>
+                    <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
+                      {card.value.toLocaleString()}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-400">{card.sub}</p>
+                  </div>
+                ))}
               </div>
-              <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-                <p className="text-[11px] font-medium text-slate-500">Total Registrations</p>
-                <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
-                  {data.summary.total_registrations}
-                </p>
-              </div>
-              <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-                <p className="text-[11px] font-medium text-slate-500">New Participants</p>
-                <p className="mt-1 text-xl font-bold text-emerald-700 tabular-nums">
-                  {data.summary.new_participants}
-                </p>
-              </div>
-              <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-                <p className="text-[11px] font-medium text-slate-500">Repeat Participants</p>
-                <p className="mt-1 text-xl font-bold text-indigo-700 tabular-nums">
-                  {data.summary.repeat_participants}
-                </p>
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           <GraphStudio data={data} height={330} />
           <DataTable data={data} title="Events Summary Dataframe" />

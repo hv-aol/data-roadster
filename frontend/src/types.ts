@@ -129,18 +129,16 @@ export interface MetaResponse {
 
 export interface OverviewResponse {
   kpis: {
-    total_events: number;
-    ongoing_events: number;
-    upcoming_events: number;
-    total_teachers: number;
-    part_time_or_volunteer_teachers: number;
-    full_time_teachers: number;
-    total_registrations: number;
-    total_new_participants: number;
-    total_repeat_participants: number;
+    ip_general_courses: number;
+    ip_general_participants: number;
+    ip_vacation_courses: number;
+    ip_vacation_participants: number;
+    ip_combined_courses: number;
+    ip_combined_participants: number;
+    hp_courses: number;
+    hp_participants: number;
   };
   desk_breakdown: DataFrameResponse;
-  monthly_trend: DataFrameResponse;
   apex_distribution: DataFrameResponse;
 }
 
