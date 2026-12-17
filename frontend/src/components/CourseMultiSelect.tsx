@@ -5,6 +5,8 @@ import type { CourseOption } from "../types";
 interface CourseMultiSelectProps {
   courses: CourseOption[];
   deletedIds?: string[];
+  /** Desk chosen in the page's Desk filter ("" = all desks): only that desk's courses are listed. */
+  deskId?: string;
   selectedIds: string[];
   onChange: (ids: string[]) => void;
   label?: string;
@@ -13,6 +15,7 @@ interface CourseMultiSelectProps {
 export function CourseMultiSelect({
   courses,
   deletedIds = [],
+  deskId = "",
   selectedIds,
   onChange,
   label = "Courses",
@@ -38,18 +41,40 @@ export function CourseMultiSelect({
     };
   }, []);
 
+  // Courses of the chosen desk (all desks when none), one row per course id, sorted by label
+  const deskCourses = useMemo(() => {
+    const seen = new Set<string>();
+    return courses
+      .filter((c) => !deskId || String(c.desk_id) === deskId)
+      .filter((c) => {
+        if (seen.has(c.course_type_id)) return false;
+        seen.add(c.course_type_id);
+        return true;
+      })
+      .sort((a, b) => a.course_label.localeCompare(b.course_label));
+  }, [courses, deskId]);
+
+  // Switching desk drops selected courses that the new desk does not offer
+  useEffect(() => {
+    if (courses.length === 0 || selectedIds.length === 0) return;
+    const available = new Set(deskCourses.map((c) => c.course_type_id));
+    const kept = selectedIds.filter((id) => available.has(id));
+    if (kept.length !== selectedIds.length) onChange(kept);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deskCourses]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return courses;
+    if (!q) return deskCourses;
     const wantsDeleted = q.length >= 3 && "deleted".startsWith(q);
-    return courses.filter(
+    return deskCourses.filter(
       (c) =>
         (wantsDeleted && deletedIds.includes(c.course_type_id)) ||
         c.course_name.toLowerCase().includes(q) ||
         c.course_type_id.toLowerCase().includes(q) ||
         c.course_label.toLowerCase().includes(q)
     );
-  }, [courses, search, deletedIds]);
+  }, [deskCourses, search, deletedIds]);
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const deletedSet = useMemo(() => new Set(deletedIds), [deletedIds]);
@@ -68,7 +93,7 @@ export function CourseMultiSelect({
     if (selectedIds.length === 0) return "All Courses";
     if (selectedIds.length === 1) {
       const found = courses.find((c) => c.course_type_id === selectedIds[0]);
-      return found ? `${found.course_name} (${found.course_type_id})` : selectedIds[0];
+      return found ? `${found.course_label} (${found.course_type_id})` : selectedIds[0];
     }
     return `${selectedIds.length} courses selected`;
   }, [selectedIds, courses]);
@@ -152,14 +177,13 @@ export function CourseMultiSelect({
               ].map(({ course, deleted }, idx) => {
                 const checked = selectedSet.has(course.course_type_id);
                 return (
-                  <div key={`${course.desk_id}-${course.course_type_id}`}>
+                  <div key={course.course_type_id}>
                   {deleted && idx === activeCourses.length && (
                     <p className="mt-1.5 border-t border-slate-100 px-2 pb-0.5 pt-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
                       Deleted ({deletedCourses.length})
                     </p>
                   )}
                   <button
-                    key={`${course.desk_id}-${course.course_type_id}`}
                     type="button"
                     onClick={() => toggleId(course.course_type_id)}
                     className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition ${
@@ -176,7 +200,7 @@ export function CourseMultiSelect({
                       >
                         {checked && <Check className="h-3 w-3" />}
                       </span>
-                      <span className="truncate font-medium">{course.course_name}</span>
+                      <span className="truncate font-medium" title={course.course_name}>{course.course_label}</span>
                     </div>
                     <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 tabular-nums">
                       #{course.course_type_id}

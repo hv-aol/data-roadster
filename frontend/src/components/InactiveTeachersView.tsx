@@ -96,6 +96,7 @@ export function InactiveTeachersView({ meta }: InactiveTeachersViewProps) {
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <CourseMultiSelect
             courses={meta?.courses ?? []}
+            deskId={deskId}
             selectedIds={selectedCourseIds}
             onChange={setSelectedCourseIds}
             label="Eligible Courses (Required)"
