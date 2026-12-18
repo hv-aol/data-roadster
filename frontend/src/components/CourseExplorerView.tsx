@@ -178,6 +178,7 @@ export function CourseExplorerView({ meta, isActive = true, deskIds }: CourseExp
             <CourseMultiSelect
               courses={meta?.courses ?? []}
               deletedIds={meta?.deleted_course_ids}
+              deskId={deskId}
               selectedIds={selectedCourseIds}
               onChange={setSelectedCourseIds}
               label="Courses (by ID)"
