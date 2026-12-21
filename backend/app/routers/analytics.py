@@ -67,7 +67,7 @@ _OVERVIEW_CACHE: dict[tuple[str, tuple[int, ...]], tuple[float, dict[str, Any]]]
 _TEACHER_REPORT_CACHE: dict[tuple[Any, ...], tuple[float, TeacherReportResponse]] = {}
 _APEX_REPORT_CACHE: dict[tuple[Any, ...], tuple[float, ApexPerformanceResponse]] = {}
 _COURSES_REPORT_CACHE: dict[tuple[Any, ...], tuple[float, DataFrameResponse]] = {}
-_META_TTL_SECONDS = 900.0
+_META_TTL_SECONDS = 6 * 60 * 60.0  # 6 hours
 _OVERVIEW_TTL_SECONDS = 900.0
 _REPORT_TTL_SECONDS = 900.0
 _TTL_JITTER_RATIO = 0.20
@@ -355,7 +355,10 @@ def warm_caches_for_desks(desk_sets: list[list[int]] | None = None, *, loop: boo
                 time.sleep(random.uniform(0.3, 1.0))
             try:
                 _logger.info("Pre-warming caches for desk_ids=%s", d_ids)
-                _compute_meta(d_ids, force_refresh=True)
+                meta_key = (get_backend_mode(), is_staging_mysql_configured(), tuple(sorted(d_ids)))
+                meta_entry = _META_CACHE.get(meta_key)
+                if not meta_entry or time.monotonic() >= (meta_entry[0] - _WARM_REFRESH_INTERVAL_SECONDS):
+                    _compute_meta(d_ids, force_refresh=True)
                 _compute_overview(d_ids, force_refresh=True)
                 _compute_teacher_report(
                     TeacherReportRequest(date_from=default_from, date_to=default_to),

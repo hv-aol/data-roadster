@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, Field
 
-from .db import dataframe_to_response, get_backend_mode, get_live_schema_context, run_query
+from .db import current_user_var, dataframe_to_response, get_backend_mode, get_live_schema_context, run_query
 from .schemas import ChartSuggestion, NLPQueryResponse
 from .semantic_cache import (
     SQLiteSemanticCache,
@@ -253,12 +253,17 @@ async def execute_nlp_query(
     force_refresh: bool = False,
     user_name: str = "system",
 ) -> NLPQueryResponse:
+    current_user_var.set(user_name)
     if _PROMPT_INJECTION_PATTERN.search(question):
         raise OutOfContextError("Out of context: disallowed instruction or system-table reference.")
 
     cache = get_semantic_cache()
-    schema_hash = compute_schema_hash(get_live_schema_context())
-    if hasattr(cache, "mark_stale_if_schema_changed"):
+    schema_context = get_live_schema_context()
+    schema_hash = compute_schema_hash(schema_context)
+    if (
+        "(Live schema introspection unavailable" not in schema_context
+        and hasattr(cache, "mark_stale_if_schema_changed")
+    ):
         cache.mark_stale_if_schema_changed(schema_hash)
 
     if not force_refresh:
@@ -267,25 +272,46 @@ async def execute_nlp_query(
         except TypeError:
             cached = cache.lookup(question)
         if cached and cached.confidence_score >= SEMANTIC_CACHE_THRESHOLD:
-            try:
-                safe_sql = validate_read_only_sql(cached.sql)
-                df = run_query(safe_sql, desk_ids=desk_ids)
-                base = dataframe_to_response(df, sql_query=safe_sql)
-                base.suggested_chart = _infer_chart_from_df(base.columns, base.column_types, question)
-                return NLPQueryResponse(
-                    **base.model_dump(),
-                    answer=cached.answer or f"Matched cached query (confidence {cached.confidence_score * 100:.1f}%).",
-                    mode="semantic_cache",
-                    intent=cached.intent,
-                    confidence_score=cached.confidence_score,
-                    cache_hit=True,
-                    cache_id=getattr(cached, "cache_id", None),
-                    retries_used=0,
+            if "{{" in cached.sql or "}}" in cached.sql:
+                logger.info(
+                    "Cached query id=%s had unbound placeholders for question; falling back to LLM without invalidating.",
+                    getattr(cached, "cache_id", None),
                 )
-            except Exception as exc:
-                logger.warning("Cached query id=%s failed execution (%s); marking invalid.", getattr(cached, "cache_id", None), exc)
-                if getattr(cached, "cache_id", None) is not None and hasattr(cache, "set_status"):
-                    cache.set_status(cached.cache_id, "invalid")
+            else:
+                try:
+                    safe_sql = validate_read_only_sql(cached.sql)
+                    df = run_query(safe_sql, desk_ids=desk_ids)
+                    base = dataframe_to_response(df, sql_query=safe_sql)
+                    base.suggested_chart = _infer_chart_from_df(base.columns, base.column_types, question)
+                    return NLPQueryResponse(
+                        **base.model_dump(),
+                        answer=cached.answer or f"Matched cached query (confidence {cached.confidence_score * 100:.1f}%).",
+                        mode="semantic_cache",
+                        intent=cached.intent,
+                        confidence_score=cached.confidence_score,
+                        cache_hit=True,
+                        cache_id=getattr(cached, "cache_id", None),
+                        retries_used=0,
+                    )
+                except Exception as exc:
+                    err_lower = str(exc).lower()
+                    is_transient = any(
+                        tok in err_lower for tok in ("timeout", "connection", "temporarily unavailable", "refused")
+                    )
+                    if is_transient:
+                        logger.warning(
+                            "Cached query id=%s hit transient DB error (%s); keeping active.",
+                            getattr(cached, "cache_id", None),
+                            exc,
+                        )
+                    else:
+                        logger.warning(
+                            "Cached query id=%s failed execution (%s); marking invalid.",
+                            getattr(cached, "cache_id", None),
+                            exc,
+                        )
+                        if getattr(cached, "cache_id", None) is not None and hasattr(cache, "set_status"):
+                            cache.set_status(cached.cache_id, "invalid")
 
     effective_endpoint = (llm_endpoint or os.environ.get("LLM_API_URL") or "").strip()
     effective_key = llm_api_key or os.environ.get("LLM_API_KEY")

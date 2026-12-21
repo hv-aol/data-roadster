@@ -314,6 +314,19 @@ def test_sql_ast_allowlist_and_semantic_cache_flow(tmp_path: Path, monkeypatch: 
     assert prog_var_hit is not None
     assert "p139761" in prog_var_hit.sql
     assert "c02875" not in prog_var_hit.sql
+
+    # Exact template match with 'program id' (space) -> 'program_id' (underscore), preserving uppercase ID
+    prog_id2 = real_cache.store(
+        "show details of program with program_id TM130259",
+        "SELECT program_id, course_event_name FROM v_llm_secure_event_summary WHERE program_id = 'TM130259'",
+        "program_details",
+        schema_hash="test_hash",
+        status="active",
+    )
+    prog_space_hit = real_cache.lookup("show details of program with program id I44607", schema_hash="test_hash")
+    assert prog_space_hit is not None
+    assert "'I44607'" in prog_space_hit.sql
+    real_cache.delete_entry(prog_id2)
     real_cache.delete_entry(prog_id)
 
     calls = {"n": 0}

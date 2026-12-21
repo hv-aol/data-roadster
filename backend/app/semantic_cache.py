@@ -142,6 +142,21 @@ def normalize_question(question: str) -> tuple[str, dict[str, Any]]:
 
     normalized = re.sub(r"\b([A-Za-z]{2,5}-?\d{2,6})\b", _replace_teacher_code, normalized, count=1)
 
+    # Extract explicit program_id / course_id values (e.g. program_id K88041, program_id = c02875)
+    def _replace_explicit_id(match: re.Match[str]) -> str:
+        col = match.group(1).lower()
+        val = match.group(2)
+        params[col] = val
+        return f"{col} {{{{{col}}}}}"
+
+    normalized = re.sub(
+        r"\b(program_id|course_id)\s*(?:=|is|:)?\s*([A-Za-z0-9_-]*\d[A-Za-z0-9_-]*)\b",
+        _replace_explicit_id,
+        normalized,
+        count=1,
+        flags=re.IGNORECASE,
+    )
+
     date_matches = re.findall(r"\b(\d{4}-\d{2}-\d{2})\b", normalized)
     if len(date_matches) >= 2:
         params["date_from"] = date_matches[0]
@@ -390,7 +405,10 @@ def _extract_slots_from_template(question: str, cached_intent: str) -> dict[str,
     if not slots:
         return {}
 
-    cleaned_q = re.sub(r"[?!.]+$", "", re.sub(r"\s+", " ", question.strip())).lower()
+    cleaned_q = re.sub(r"[?!.]+$", "", re.sub(r"\s+", " ", question.strip()))
+    cleaned_q = re.sub(r"\bprogram\s+id\b", "program_id", cleaned_q, flags=re.IGNORECASE)
+    cleaned_q = re.sub(r"\bcourse\s+id\b", "course_id", cleaned_q, flags=re.IGNORECASE)
+    cleaned_q = re.sub(r"\bteacher\s+code\b", "teacher_code", cleaned_q, flags=re.IGNORECASE)
     parts = re.split(r"(\{\{[a-z0-9_]+\}\})", cached_intent.lower())
     pattern_parts: list[str] = ["^"]
     seen_groups: set[str] = set()

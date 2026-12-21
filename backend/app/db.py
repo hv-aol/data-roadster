@@ -31,6 +31,7 @@ SCHEMA_DESCRIPTIONS_PATH = BACKEND_DIR / "sql" / "schema_descriptions.md"
 
 MAX_DATAFRAME_ROWS = 1_000_000
 PREVIEW_ROW_LIMIT = 1_000
+_LIVE_SCHEMA_CACHE: str | None = None
 
 load_dotenv(BACKEND_DIR / ".env")
 
@@ -276,39 +277,16 @@ def stream_query_csv(
 
 
 def get_live_schema_context() -> str:
-    objects = [
-        "v_llm_secure_event_summary",
-        "v_llm_secure_teacher_performance",
-        "v_llm_secure_mv_teacher_eligibility",
-        "v_llm_secure_mv_teacher_course_last_taught",
-        "v_llm_participant_registrations",
-        "view_teacher",
-        "llm_course_id_mapping",
-    ]
-    lines: list[str] = ["PostgreSQL / Analytics Views & Tables:"]
-    placeholders = ", ".join(f"'{obj}'" for obj in objects)
-    try:
-        df = run_query(
-            f"""
-            SELECT table_name, column_name, data_type
-            FROM information_schema.columns
-            WHERE table_name IN ({placeholders})
-            ORDER BY table_name, ordinal_position
-            """
-        )
-        for tbl in objects:
-            cols = df[df["table_name"] == tbl]
-            if not cols.empty:
-                col_str = ", ".join(f"{r['column_name']} ({r['data_type']})" for _, r in cols.iterrows())
-                lines.append(f"- {tbl}: {col_str}")
-    except Exception:
-        lines.append("(Live schema introspection unavailable; using comments/descriptions)")
+    """Load local schema descriptions for cache hashing without querying Postgres."""
+    global _LIVE_SCHEMA_CACHE
+    if _LIVE_SCHEMA_CACHE is not None:
+        return _LIVE_SCHEMA_CACHE
 
+    lines: list[str] = ["PostgreSQL / Analytics Views & Tables:"]
     comments_path = BACKEND_DIR / "sql" / "postgres_views_comments.sql"
     if comments_path.exists():
-        lines.append("")
         lines.append(comments_path.read_text(encoding="utf-8").strip())
     elif SCHEMA_DESCRIPTIONS_PATH.exists():
-        lines.append("")
         lines.append(SCHEMA_DESCRIPTIONS_PATH.read_text(encoding="utf-8").strip())
-    return "\n".join(lines)
+    _LIVE_SCHEMA_CACHE = "\n".join(lines)
+    return _LIVE_SCHEMA_CACHE

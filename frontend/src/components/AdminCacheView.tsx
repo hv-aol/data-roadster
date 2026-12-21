@@ -28,6 +28,16 @@ function formatSqlForDisplay(sql: string): string {
     .replace(/,\s+/g, ",\n  ");
 }
 
+const KEYWORD_FILTERS = [
+  { label: "All", keyword: "" },
+  { label: "Teachers", keyword: "teacher" },
+  { label: "Courses", keyword: "course" },
+  { label: "Events", keyword: "event" },
+  { label: "Participants", keyword: "participant" },
+  { label: "Program ID", keyword: "program_id" },
+  { label: "Inactive", keyword: "inactive" },
+];
+
 export function AdminCacheView({
   isActive = true,
   isAdmin = false,
@@ -152,7 +162,7 @@ export function AdminCacheView({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search intent or SQL..."
+                placeholder="Search utterance, label, or SQL..."
                 className="rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
               />
             </div>
@@ -181,6 +191,27 @@ export function AdminCacheView({
             </button>
           </div>
         </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-3">
+          <span className="text-[11px] font-medium text-slate-400">Labels:</span>
+          {KEYWORD_FILTERS.map((kf) => {
+            const active = search.toLowerCase() === kf.keyword;
+            return (
+              <button
+                key={kf.label}
+                type="button"
+                onClick={() => setSearch(kf.keyword)}
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition ${
+                  active
+                    ? "bg-indigo-100 text-indigo-800 ring-1 ring-indigo-300"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                }`}
+              >
+                {kf.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {error && (
@@ -205,6 +236,11 @@ export function AdminCacheView({
                       <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${STATUS_BADGE[entry.status]}`}>
                         {entry.status}
                       </span>
+                      {entry.intent_label && (
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-medium text-slate-600">
+                          {entry.intent_label}
+                        </span>
+                      )}
                       <span className="text-xs font-semibold text-slate-900">{entry.normalized_intent}</span>
                     </div>
                     <p className="text-[11px] text-slate-500">

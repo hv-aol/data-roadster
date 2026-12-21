@@ -201,7 +201,7 @@ def decode_session_token(token: str) -> AuthenticatedUser:
     )
 
 
-def get_current_user(request: Request) -> AuthenticatedUser:
+async def get_current_user(request: Request) -> AuthenticatedUser:
     token: str | None = None
     auth_header = request.headers.get("Authorization", "")
     if auth_header.startswith("Bearer "):
