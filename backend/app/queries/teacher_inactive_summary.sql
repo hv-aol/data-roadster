@@ -7,7 +7,7 @@ WITH taught_pairs AS (
     WHERE {{MV_DESK_FILTER}}
       AND m.course_type_id IN ({{SELECTED_COURSE_IDS}})
       AND m.last_taught_date >= :date_from
-      AND m.last_taught_date <= :date_to
+      AND m.last_taught_date < :date_to
 ),
 eligibility AS (
     SELECT

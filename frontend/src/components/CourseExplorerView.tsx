@@ -192,12 +192,15 @@ export function CourseExplorerView({ meta, isActive = true, deskIds }: CourseExp
               onChange={(e) => setStatus(e.target.value)}
               className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
             >
-              <option value="">All Statuses</option>
-              {meta?.statuses.map((st) => (
-                <option key={st} value={st}>
-                  {st}
-                </option>
-              ))}
+              <option value="">Not Cancelled (Default)</option>
+              <option value="ALL">All Statuses (Incl. Cancelled)</option>
+              {meta?.statuses
+                .filter((st) => st.toLowerCase() !== "not cancelled")
+                .map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))}
             </select>
           </div>
 

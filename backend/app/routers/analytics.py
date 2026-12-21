@@ -5,7 +5,7 @@ import contextvars
 import logging
 import re
 import time
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 import pandas as pd
@@ -384,8 +384,8 @@ def _compute_teacher_report(req: TeacherReportRequest, desk_ids: list[int]) -> T
         params["date_from"] = req.date_from
 
     if req.date_to:
-        where_clauses.append("v.event_start_date <= :date_to")
-        params["date_to"] = req.date_to
+        where_clauses.append("v.event_start_date < :date_to_exclusive")
+        params["date_to_exclusive"] = req.date_to + timedelta(days=1)
 
     where_sql = " AND ".join(where_clauses)
     summary_sql = load_query_file("teacher_performance_summary.sql").replace("{{WHERE_CLAUSE}}", where_sql)
@@ -541,8 +541,8 @@ def get_apex_performance(
         params["date_from"] = req.date_from
 
     if req.date_to:
-        where_clauses.append("v.event_start_date <= :date_to")
-        params["date_to"] = req.date_to
+        where_clauses.append("v.event_start_date < :date_to_exclusive")
+        params["date_to_exclusive"] = req.date_to + timedelta(days=1)
 
     sql = load_query_file("apex_performance.sql").replace("{{WHERE_CLAUSE}}", " AND ".join(where_clauses))
     df = run_query(sql, params, desk_ids=desk_ids)
@@ -616,7 +616,7 @@ def get_inactive_teachers_report(
     date_to = req.date_to or default_to
 
     where_clauses: list[str] = ["1=1"]
-    params: dict[str, Any] = {"date_from": date_from, "date_to": date_to}
+    params: dict[str, Any] = {"date_from": date_from, "date_to": date_to + timedelta(days=1)}
 
     cid_placeholders: list[str] = []
     for idx, cid in enumerate(cleaned_cids):
@@ -755,15 +755,19 @@ def _compute_courses_report(
             params[key] = cid
         where_clauses.append(f"course_type_id::text IN ({', '.join(cid_placeholders)})")
 
-    if status:
+    if status and status.upper() == "ALL":
+        pass
+    elif status:
         where_clauses.append("LOWER(event_status) = LOWER(:status)")
         params["status"] = status
+    else:
+        where_clauses.append("COALESCE(event_status, 'Not Cancelled') != 'Cancelled'")
     if date_from:
         where_clauses.append("event_start_date >= :date_from")
         params["date_from"] = date_from
     if date_to:
-        where_clauses.append("event_start_date <= :date_to")
-        params["date_to"] = date_to
+        where_clauses.append("event_start_date < :date_to_exclusive")
+        params["date_to_exclusive"] = date_to + timedelta(days=1)
     if search and search.strip():
         where_clauses.append("(LOWER(course_event_name) LIKE :search OR LOWER(program_id) LIKE :search)")
         params["search"] = f"%{search.strip().lower()}%"
