@@ -105,6 +105,7 @@ export async function fetchCoursesReport(filters: {
   date_from?: string;
   date_to?: string;
   search?: string;
+  program_id?: string;
 }): Promise<DataFrameResponse> {
   const params = new URLSearchParams();
   Object.entries(filters).forEach(([k, v]) => {

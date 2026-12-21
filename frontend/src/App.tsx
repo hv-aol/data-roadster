@@ -271,7 +271,7 @@ export function App() {
             </div>
           )}
           <div className={safeActiveTab === "courses" ? "block" : "hidden"}>
-            <CourseExplorerView meta={meta} isActive={safeActiveTab === "courses"} deskIds={user.desk_ids} />
+            <CourseExplorerView meta={meta} isActive={safeActiveTab === "courses"} />
           </div>
           <div className={safeActiveTab === "participants" ? "block" : "hidden"}>
             <ParticipantJourneyView meta={meta} />

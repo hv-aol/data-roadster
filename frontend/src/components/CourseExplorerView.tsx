@@ -9,7 +9,6 @@ import { GraphStudio } from "./GraphStudio";
 interface CourseExplorerViewProps {
   meta: MetaResponse | null;
   isActive?: boolean;
-  deskIds?: number[];
 }
 
 function getDefaultDates() {
@@ -20,7 +19,7 @@ function getDefaultDates() {
   return { from: fmt(threeMonthsAgo), to: fmt(today) };
 }
 
-export function CourseExplorerView({ meta, isActive = true, deskIds }: CourseExplorerViewProps) {
+export function CourseExplorerView({ meta, isActive = true }: CourseExplorerViewProps) {
   const defaults = getDefaultDates();
   const hasLoadedRef = useRef(false);
   const [apexName, setApexName] = useState("");
@@ -31,6 +30,7 @@ export function CourseExplorerView({ meta, isActive = true, deskIds }: CourseExp
   const [dateFrom, setDateFrom] = useState(defaults.from);
   const [dateTo, setDateTo] = useState(defaults.to);
   const [search, setSearch] = useState("");
+  const [programId, setProgramId] = useState("");
   const [data, setData] = useState<DataFrameResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -44,6 +44,7 @@ export function CourseExplorerView({ meta, isActive = true, deskIds }: CourseExp
     dateFrom?: string;
     dateTo?: string;
     search?: string;
+    programId?: string;
   }) => {
     setLoading(true);
     setError(null);
@@ -57,6 +58,7 @@ export function CourseExplorerView({ meta, isActive = true, deskIds }: CourseExp
         date_from: overrides?.dateFrom ?? dateFrom,
         date_to: overrides?.dateTo ?? dateTo,
         search: overrides?.search ?? search,
+        program_id: overrides?.programId ?? programId,
       });
       setData(res);
     } catch (err) {
@@ -84,6 +86,7 @@ export function CourseExplorerView({ meta, isActive = true, deskIds }: CourseExp
     setDateFrom(d.from);
     setDateTo(d.to);
     setSearch("");
+    setProgramId("");
     void loadCourses({
       apexName: "",
       district: "",
@@ -93,6 +96,7 @@ export function CourseExplorerView({ meta, isActive = true, deskIds }: CourseExp
       dateFrom: d.from,
       dateTo: d.to,
       search: "",
+      programId: "",
     });
   };
 
@@ -126,6 +130,41 @@ export function CourseExplorerView({ meta, isActive = true, deskIds }: CourseExp
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="sm:col-span-2">
+            <label className="mb-1 block text-xs font-medium text-slate-600">
+              Program ID <span className="font-normal text-slate-400">(ignores other filters)</span>
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={programId}
+                onChange={(e) => setProgramId(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void loadCourses();
+                  }
+                }}
+                placeholder="Exact Program ID (e.g. PRG-2026-001)"
+                className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => void loadCourses()}
+                disabled={loading || !programId.trim()}
+                className="shrink-0 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-50"
+              >
+                Lookup
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div
+          className={`mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 transition ${
+            programId.trim() ? "pointer-events-none opacity-45" : ""
+          }`}
+        >
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-600">Apex Name</label>
             <select
@@ -225,12 +264,18 @@ export function CourseExplorerView({ meta, isActive = true, deskIds }: CourseExp
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600">Search Event / Program ID</label>
+            <label className="mb-1 block text-xs font-medium text-slate-600">Search Event Name</label>
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search by event name or program ID..."
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void loadCourses();
+                }
+              }}
+              placeholder="Search by event name..."
               className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
             />
           </div>
@@ -246,96 +291,36 @@ export function CourseExplorerView({ meta, isActive = true, deskIds }: CourseExp
       {data && (
         <>
           {data.summary && (() => {
-            const activeDesks = deskIds ?? meta?.active_desk_ids ?? [];
-            const hasIp = activeDesks.includes(1);
-            const hasHp = activeDesks.includes(22);
-
-            const kpiCards: { label: string; value: number; sub: string }[] = [];
-            if (hasIp && hasHp) {
-              kpiCards.push(
-                {
-                  label: "IP (General + Vacation) · Courses",
-                  value: Number(data.summary.ip_combined_courses ?? 0),
-                  sub: "Child & Teen Desk",
-                },
-                {
-                  label: "IP (General + Vacation) · Participants",
-                  value: Number(data.summary.ip_combined_participants ?? 0),
-                  sub: "Child & Teen Desk",
-                },
-                {
-                  label: "HP (All Courses) · Courses",
-                  value: Number(data.summary.hp_courses ?? 0),
-                  sub: "HP Desk",
-                },
-                {
-                  label: "HP (All Courses) · Participants",
-                  value: Number(data.summary.hp_participants ?? 0),
-                  sub: "HP Desk",
-                },
-              );
-            } else if (hasIp) {
-              kpiCards.push(
-                {
-                  label: "IP General · Courses",
-                  value: Number(data.summary.ip_general_courses ?? 0),
-                  sub: "Child & Teen Desk",
-                },
-                {
-                  label: "IP General · Participants",
-                  value: Number(data.summary.ip_general_participants ?? 0),
-                  sub: "Child & Teen Desk",
-                },
-                {
-                  label: "IP Vacation · Courses",
-                  value: Number(data.summary.ip_vacation_courses ?? 0),
-                  sub: "Child & Teen Desk",
-                },
-                {
-                  label: "IP Vacation · Participants",
-                  value: Number(data.summary.ip_vacation_participants ?? 0),
-                  sub: "Child & Teen Desk",
-                },
-              );
-            } else if (hasHp) {
-              kpiCards.push(
-                {
-                  label: "HP (All Courses) · Courses",
-                  value: Number(data.summary.hp_courses ?? 0),
-                  sub: "HP Desk",
-                },
-                {
-                  label: "HP (All Courses) · Participants",
-                  value: Number(data.summary.hp_participants ?? 0),
-                  sub: "HP Desk",
-                },
-              );
-            } else {
-              kpiCards.push(
-                {
-                  label: "Courses Matched",
-                  value: Number(data.summary.total_events ?? 0),
-                  sub: "Active filters",
-                },
-                {
-                  label: "Participants",
-                  value: Number(data.summary.total_registrations ?? 0),
-                  sub: "Active filters",
-                },
-              );
-            }
-
+            const matched = Number(data.summary.total_events ?? 0);
+            const participants = Number(data.summary.total_registrations ?? 0);
+            const avgPerCourse = matched > 0 ? (participants / matched).toFixed(1) : "—";
             return (
-              <div className={`grid grid-cols-2 gap-3 ${kpiCards.length >= 4 ? "sm:grid-cols-4" : ""}`}>
-                {kpiCards.map((card) => (
-                  <div key={card.label} className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-                    <p className="text-[11px] font-medium text-slate-500">{card.label}</p>
-                    <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
-                      {card.value.toLocaleString()}
-                    </p>
-                    <p className="mt-1 text-[11px] text-slate-400">{card.sub}</p>
-                  </div>
-                ))}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+                  <p className="text-[11px] font-medium text-slate-500">Courses Matched</p>
+                  <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
+                    {matched.toLocaleString()}
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    {selectedCourseIds.length > 0
+                      ? `${selectedCourseIds.length} selected course type(s)`
+                      : "All selected filters"}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+                  <p className="text-[11px] font-medium text-slate-500">Total Participants</p>
+                  <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
+                    {participants.toLocaleString()}
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-400">Sum across matched courses</p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+                  <p className="text-[11px] font-medium text-slate-500">Avg Participants / Course</p>
+                  <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
+                    {avgPerCourse}
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-400">Matched courses average</p>
+                </div>
               </div>
             );
           })()}

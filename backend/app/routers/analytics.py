@@ -3,6 +3,7 @@ from __future__ import annotations
 import concurrent.futures
 import contextvars
 import logging
+import random
 import re
 import time
 from datetime import date, timedelta
@@ -68,7 +69,20 @@ _COURSES_REPORT_CACHE: dict[tuple[Any, ...], tuple[float, DataFrameResponse]] = 
 _META_TTL_SECONDS = 900.0
 _OVERVIEW_TTL_SECONDS = 900.0
 _REPORT_TTL_SECONDS = 900.0
+_TTL_JITTER_RATIO = 0.20
 _logger = logging.getLogger("roadster.cache")
+
+
+def _cache_get(cache: dict[Any, tuple[float, Any]], key: Any) -> Any | None:
+    entry = cache.get(key)
+    if entry and time.monotonic() < entry[0]:
+        return entry[1]
+    return None
+
+
+def _cache_set(cache: dict[Any, tuple[float, Any]], key: Any, value: Any, base_ttl: float) -> None:
+    jittered_ttl = base_ttl * random.uniform(1.0 - _TTL_JITTER_RATIO, 1.0 + _TTL_JITTER_RATIO)
+    cache[key] = (time.monotonic() + jittered_ttl, value)
 
 
 def _desk_filter_sql(desk_ids: list[int]) -> tuple[str, dict[str, Any]]:
@@ -80,11 +94,10 @@ def _desk_filter_sql(desk_ids: list[int]) -> tuple[str, dict[str, Any]]:
 def _compute_meta(desk_ids: list[int], user_name: str = "system") -> dict[str, Any]:
     staging_enabled = is_staging_mysql_configured()
     cache_key = (get_backend_mode(), staging_enabled, tuple(sorted(desk_ids)))
-    now = time.monotonic()
-    cached = _META_CACHE.get(cache_key)
-    if cached and (now - cached[0]) < _META_TTL_SECONDS:
+    cached = _cache_get(_META_CACHE, cache_key)
+    if cached is not None:
         return {
-            **cached[1],
+            **cached,
             "user": {"user_name": user_name, "desk_ids": desk_ids},
             "active_desk_ids": desk_ids,
         }
@@ -162,7 +175,7 @@ def _compute_meta(desk_ids: list[int], user_name: str = "system") -> dict[str, A
         "sample_participants": [],
         "schema": get_live_schema_context(),
     }
-    _META_CACHE[cache_key] = (now, payload)
+    _cache_set(_META_CACHE, cache_key, payload, _META_TTL_SECONDS)
     return payload
 
 
@@ -222,10 +235,9 @@ def _compute_desk_bucket_metrics(
 
 def _compute_overview(desk_ids: list[int]) -> dict[str, Any]:
     cache_key = (get_backend_mode(), tuple(sorted(desk_ids)))
-    now = time.monotonic()
-    cached = _OVERVIEW_CACHE.get(cache_key)
-    if cached and (now - cached[0]) < _OVERVIEW_TTL_SECONDS:
-        return cached[1]
+    cached = _cache_get(_OVERVIEW_CACHE, cache_key)
+    if cached is not None:
+        return cached
 
     kpis_sql = (
         load_query_file("overview_kpis.sql")
@@ -267,7 +279,7 @@ def _compute_overview(desk_ids: list[int]) -> dict[str, Any]:
             ),
         ).model_dump(),
     }
-    _OVERVIEW_CACHE[cache_key] = (now, payload)
+    _cache_set(_OVERVIEW_CACHE, cache_key, payload, _OVERVIEW_TTL_SECONDS)
     return payload
 
 
@@ -298,7 +310,9 @@ def warm_caches_for_desks(desk_sets: list[list[int]] | None = None) -> None:
         [HP_DESK_ID],
     ]
     default_from, default_to = _default_months_window(3)
-    for d_ids in targets:
+    for idx, d_ids in enumerate(targets):
+        if idx > 0:
+            time.sleep(random.uniform(0.3, 1.0))
         try:
             _logger.info("Pre-warming caches for desk_ids=%s", d_ids)
             _compute_meta(d_ids)
@@ -335,10 +349,9 @@ def _compute_teacher_report(req: TeacherReportRequest, desk_ids: list[int]) -> T
         req.date_from,
         req.date_to,
     )
-    now = time.monotonic()
-    cached = _TEACHER_REPORT_CACHE.get(cache_key)
-    if cached and (now - cached[0]) < _REPORT_TTL_SECONDS:
-        return cached[1]
+    cached = _cache_get(_TEACHER_REPORT_CACHE, cache_key)
+    if cached is not None:
+        return cached
 
     where_clauses: list[str] = ["1=1"]
     params: dict[str, Any] = {}
@@ -487,7 +500,7 @@ def _compute_teacher_report(req: TeacherReportRequest, desk_ids: list[int]) -> T
             "hp_courses": buckets["hp_secondary"],
         },
     )
-    _TEACHER_REPORT_CACHE[cache_key] = (now, resp)
+    _cache_set(_TEACHER_REPORT_CACHE, cache_key, resp, _REPORT_TTL_SECONDS)
     return resp
 
 
@@ -515,10 +528,9 @@ def get_apex_performance(
         req.date_from,
         req.date_to,
     )
-    now = time.monotonic()
-    cached = _APEX_REPORT_CACHE.get(cache_key)
-    if cached and (now - cached[0]) < _REPORT_TTL_SECONDS:
-        return cached[1]
+    cached = _cache_get(_APEX_REPORT_CACHE, cache_key)
+    if cached is not None:
+        return cached
 
     where_clauses: list[str] = ["1=1"]
     params: dict[str, Any] = {}
@@ -572,7 +584,7 @@ def get_apex_performance(
             "avg_per_course": avg_per_course,
         },
     )
-    _APEX_REPORT_CACHE[cache_key] = (now, resp)
+    _cache_set(_APEX_REPORT_CACHE, cache_key, resp, _REPORT_TTL_SECONDS)
     return resp
 
 
@@ -714,8 +726,10 @@ def _compute_courses_report(
     date_from: date | None = None,
     date_to: date | None = None,
     search: str | None = None,
+    program_id: str | None = None,
 ) -> DataFrameResponse:
     cleaned_cids = sorted({str(cid).strip() for cid in (course_type_ids or []) if str(cid).strip()})
+    pid_clean = (program_id or "").strip()
     cache_key = (
         get_backend_mode(),
         tuple(sorted(desk_ids)),
@@ -727,50 +741,55 @@ def _compute_courses_report(
         date_from,
         date_to,
         (search or "").strip().lower(),
+        pid_clean.lower(),
     )
-    now = time.monotonic()
-    cached = _COURSES_REPORT_CACHE.get(cache_key)
-    if cached and (now - cached[0]) < _REPORT_TTL_SECONDS:
-        return cached[1]
+    cached = _cache_get(_COURSES_REPORT_CACHE, cache_key)
+    if cached is not None:
+        return cached
 
     where_clauses: list[str] = ["1=1"]
     params: dict[str, Any] = {}
 
-    if apex_name:
-        where_clauses.append("apex_name = :apex_name")
-        params["apex_name"] = apex_name
-    if district:
-        where_clauses.append("event_district = :district")
-        params["district"] = district
-    if desk_id is not None:
-        where_clauses.append("desk_id = :desk_id")
-        params["desk_id"] = desk_id
-
-    # Always filter by course_type_id (never name or label)
-    if cleaned_cids:
-        cid_placeholders: list[str] = []
-        for idx, cid in enumerate(cleaned_cids):
-            key = f"cid_{idx}"
-            cid_placeholders.append(f":{key}")
-            params[key] = cid
-        where_clauses.append(f"course_type_id::text IN ({', '.join(cid_placeholders)})")
-
-    if status and status.upper() == "ALL":
-        pass
-    elif status:
-        where_clauses.append("LOWER(event_status) = LOWER(:status)")
-        params["status"] = status
+    if pid_clean:
+        where_clauses.append("LOWER(program_id) = LOWER(:program_id)")
+        params["program_id"] = pid_clean
     else:
-        where_clauses.append("COALESCE(event_status, 'Not Cancelled') != 'Cancelled'")
-    if date_from:
-        where_clauses.append("event_start_date >= :date_from")
-        params["date_from"] = date_from
-    if date_to:
-        where_clauses.append("event_start_date < :date_to_exclusive")
-        params["date_to_exclusive"] = date_to + timedelta(days=1)
-    if search and search.strip():
-        where_clauses.append("(LOWER(course_event_name) LIKE :search OR LOWER(program_id) LIKE :search)")
-        params["search"] = f"%{search.strip().lower()}%"
+        if apex_name:
+            where_clauses.append("apex_name = :apex_name")
+            params["apex_name"] = apex_name
+        if district:
+            where_clauses.append("event_district = :district")
+            params["district"] = district
+        if desk_id is not None:
+            where_clauses.append("desk_id = :desk_id")
+            params["desk_id"] = desk_id
+
+        # Always filter by course_type_id (never name or label)
+        if cleaned_cids:
+            cid_placeholders: list[str] = []
+            for idx, cid in enumerate(cleaned_cids):
+                key = f"cid_{idx}"
+                cid_placeholders.append(f":{key}")
+                params[key] = cid
+            where_clauses.append(f"course_type_id::text IN ({', '.join(cid_placeholders)})")
+
+        if status and status.upper() == "ALL":
+            pass
+        elif status:
+            where_clauses.append("LOWER(event_status) = LOWER(:status)")
+            params["status"] = status
+        else:
+            where_clauses.append("COALESCE(event_status, 'Not Cancelled') != 'Cancelled'")
+
+        if date_from:
+            where_clauses.append("event_start_date >= :date_from")
+            params["date_from"] = date_from
+        if date_to:
+            where_clauses.append("event_start_date < :date_to_exclusive")
+            params["date_to_exclusive"] = date_to + timedelta(days=1)
+        if search and search.strip():
+            where_clauses.append("LOWER(course_event_name) LIKE :search")
+            params["search"] = f"%{search.strip().lower()}%"
 
     template = load_query_file("events_explorer.sql")
     sql = template.replace("{{WHERE_CLAUSE}}", " AND ".join(where_clauses))
@@ -813,7 +832,7 @@ def _compute_courses_report(
         ),
         summary=summary,
     )
-    _COURSES_REPORT_CACHE[cache_key] = (now, resp)
+    _cache_set(_COURSES_REPORT_CACHE, cache_key, resp, _REPORT_TTL_SECONDS)
     return resp
 
 
@@ -827,6 +846,7 @@ def get_courses_report(
     date_from: date | None = Query(default=None),
     date_to: date | None = Query(default=None),
     search: str | None = Query(default=None),
+    program_id: str | None = Query(default=None),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> DataFrameResponse:
     return _compute_courses_report(
@@ -839,6 +859,7 @@ def get_courses_report(
         date_from=date_from,
         date_to=date_to,
         search=search,
+        program_id=program_id,
     )
 
 
