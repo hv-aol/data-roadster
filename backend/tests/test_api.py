@@ -292,6 +292,30 @@ def test_sql_ast_allowlist_and_semantic_cache_flow(tmp_path: Path, monkeypatch: 
     real_cache = SQLiteSemanticCache(db_path=cache_db, embedder_mode="hash")
     set_semantic_cache(real_cache)
 
+    # Verify sqlglot AST parameterization + template-guided lookup for arbitrary IDs (e.g. c02875)
+    prog_id = real_cache.store(
+        "show details of course with program_id c02875",
+        "SELECT program_id, course_event_name FROM v_llm_secure_event_summary WHERE LOWER(program_id) = LOWER('c02875')",
+        "course_details",
+        schema_hash="test_hash",
+        status="active",
+    )
+    assert prog_id > 0
+    prog_hit = real_cache.lookup("show details of course with program_id c09999", schema_hash="test_hash")
+    assert prog_hit is not None
+    assert "c09999" in prog_hit.sql
+    assert "c02875" not in prog_hit.sql
+
+    prog_var_hit = real_cache.lookup(
+        "show details of program with program id p139761",
+        schema_hash="test_hash",
+        threshold=0.70,
+    )
+    assert prog_var_hit is not None
+    assert "p139761" in prog_var_hit.sql
+    assert "c02875" not in prog_var_hit.sql
+    real_cache.delete_entry(prog_id)
+
     calls = {"n": 0}
 
     async def fake_llm(prompt: str, endpoint: str, api_key: str | None, model: str | None, tenant_id: int | None = None):

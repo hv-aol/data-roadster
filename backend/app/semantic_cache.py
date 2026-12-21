@@ -120,6 +120,9 @@ _CITY_IN_RE = re.compile(
 def normalize_question(question: str) -> tuple[str, dict[str, Any]]:
     """Normalize an utterance into a canonical intent string + extracted slot values."""
     text = re.sub(r"\s+", " ", question.strip())
+    text = re.sub(r"\bprogram\s+id\b", "program_id", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bcourse\s+id\b", "course_id", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bteacher\s+code\b", "teacher_code", text, flags=re.IGNORECASE)
     params: dict[str, Any] = {}
 
     def _replace_top(match: re.Match[str]) -> str:
@@ -128,8 +131,11 @@ def normalize_question(question: str) -> tuple[str, dict[str, Any]]:
 
     normalized = re.sub(r"\b(top|first|limit)\s+(\d{1,4})\b", _replace_top, text, count=1, flags=re.IGNORECASE)
 
-    # Extract teacher codes like KR0098, TCH-101, KA1234
+    # Extract teacher codes like KR0098, TCH-101, KA1234 (skip when preceded by program_id/course_id/etc.)
     def _replace_teacher_code(match: re.Match[str]) -> str:
+        prefix = normalized[: match.start()].lower().rstrip(" =:")
+        if prefix.endswith(("program_id", "course_id", "event_id", "contact_id")):
+            return match.group(0)
         code = match.group(1).upper()
         params["teacher_code"] = code
         return "{{teacher_code}}"
@@ -256,6 +262,205 @@ def parameterize_sql(sql: str, params: dict[str, Any]) -> str:
     return templated
 
 
+_SKIP_AST_LITERALS = {
+    "cancelled", "not cancelled", "active", "inactive", "completed", "ongoing",
+    "upcoming", "registered", "attended", "confirmed", "paid", "pending", "failed",
+    "fulltime", "parttime", "full time", "part time",
+}
+
+
+def _extract_col_name(node: exp.Expression) -> str | None:
+    """Recursively unwrap SQL expressions (LOWER, UPPER, TRIM, CAST) to get the column name.
+
+    Args:
+        node: A sqlglot AST expression on one side of a comparison predicate.
+
+    Returns:
+        Lowercase column name if found, otherwise None.
+    """
+    if isinstance(node, exp.Column):
+        return node.name.lower()
+    if isinstance(node, (exp.Lower, exp.Upper, exp.Trim, exp.Cast)):
+        return _extract_col_name(node.this)
+    if hasattr(node, "this") and isinstance(node.this, exp.Expression):
+        return _extract_col_name(node.this)
+    return None
+
+
+def ast_parameterize_sql_and_intent(
+    question: str,
+    sql: str,
+    intent: str,
+    params: dict[str, Any],
+    dialect: str = "postgres",
+) -> tuple[str, str, dict[str, Any]]:
+    """Parameterize user-supplied WHERE equality literals using a sqlglot AST.
+
+    Walks `EQ` predicates in the parsed SQL (e.g. `LOWER(program_id) = LOWER('c02875')`)
+    and replaces literals that also appear as standalone tokens in `question` with
+    `{{column_name}}` placeholders in both the SQL template and normalized intent.
+    Fixed status/system literals (e.g. `'Cancelled'`, `'Active'`) and values already
+    extracted by `normalize_question()` are left untouched.
+
+    Args:
+        question: Original user question.
+        sql: SQL query (already regex-parameterized if applicable).
+        intent: Normalized intent string from `normalize_question()`.
+        params: Previously extracted slot values.
+        dialect: SQL dialect passed to sqlglot (`"postgres"` or `"duckdb"`).
+
+    Returns:
+        Tuple of `(updated_sql_template, updated_intent, updated_params)`.
+    """
+    try:
+        parsed = sqlglot.parse_one(sql, read=dialect)
+    except Exception:
+        return sql, intent, params
+
+    updated_sql = sql
+    updated_intent = intent
+    updated_params = dict(params)
+    existing_vals = {str(v).strip().lower() for v in updated_params.values()}
+    q_lower = question.lower()
+
+    for eq_node in parsed.find_all(exp.EQ):
+        left, right = eq_node.left, eq_node.right
+        col_name = _extract_col_name(left)
+        lit_node = right
+        if col_name is None:
+            col_name = _extract_col_name(right)
+            lit_node = left
+        if not col_name or not isinstance(lit_node, exp.Literal):
+            continue
+
+        raw_val = str(lit_node.this)
+        if not raw_val or "{{" in raw_val:
+            continue
+        if raw_val.lower() in _SKIP_AST_LITERALS or raw_val.lower() in existing_vals:
+            continue
+
+        # Only parameterize literals that actually appear as a token in the user's question
+        if not re.search(rf"(?<!\w){re.escape(raw_val)}(?!\w)", q_lower, flags=re.IGNORECASE):
+            continue
+
+        slot = col_name
+        if slot in updated_params and str(updated_params[slot]).lower() != raw_val.lower():
+            idx = 2
+            while f"{col_name}_{idx}" in updated_params:
+                idx += 1
+            slot = f"{col_name}_{idx}"
+
+        typed_val: Any = int(raw_val) if (not lit_node.is_string and raw_val.lstrip("-").isdigit()) else raw_val
+        updated_params[slot] = typed_val
+        existing_vals.add(raw_val.lower())
+
+        if lit_node.is_string:
+            updated_sql = re.sub(rf"'{re.escape(raw_val)}'", f"{{{{{slot}}}}}", updated_sql, flags=re.IGNORECASE)
+        else:
+            updated_sql = re.sub(rf"\b{re.escape(raw_val)}\b", f"{{{{{slot}}}}}", updated_sql)
+
+        updated_intent = re.sub(
+            rf"(?<!\w){re.escape(raw_val)}(?!\w)",
+            f"{{{{{slot}}}}}",
+            updated_intent,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+
+    return updated_sql, updated_intent, updated_params
+
+
+def _extract_slots_from_template(question: str, cached_intent: str) -> dict[str, Any] | None:
+    """Align a raw question against a cached `normalized_intent` to extract `{{slot}}` values.
+
+    Builds an anchored regex from `cached_intent` by escaping fixed words and turning
+    each `{{slot_name}}` into a named capture group. Used at lookup time so arbitrary
+    IDs (e.g. `program_id c09999`) are extracted even without a dedicated regex in
+    `normalize_question()`.
+
+    Args:
+        question: Incoming raw user question.
+        cached_intent: Stored `normalized_intent` containing `{{slot}}` placeholders.
+
+    Returns:
+        Dict of `{slot_name: value}` if the question matches the template structure
+        (or `{}` if `cached_intent` has no slots), otherwise `None`.
+    """
+    slots = re.findall(r"\{\{([a-z0-9_]+)\}\}", cached_intent)
+    if not slots:
+        return {}
+
+    cleaned_q = re.sub(r"[?!.]+$", "", re.sub(r"\s+", " ", question.strip())).lower()
+    parts = re.split(r"(\{\{[a-z0-9_]+\}\})", cached_intent.lower())
+    pattern_parts: list[str] = ["^"]
+    seen_groups: set[str] = set()
+    for part in parts:
+        m = re.fullmatch(r"\{\{([a-z0-9_]+)\}\}", part)
+        if m:
+            name = m.group(1)
+            if name not in seen_groups:
+                seen_groups.add(name)
+                pattern_parts.append(f"(?P<{name}>.+?)")
+            else:
+                pattern_parts.append(r".+?")
+        else:
+            pattern_parts.append(re.escape(part))
+    pattern_parts.append("$")
+
+    match = re.match("".join(pattern_parts), cleaned_q, flags=re.IGNORECASE)
+    if not match:
+        return None
+    extracted: dict[str, Any] = {}
+    for k, v in match.groupdict().items():
+        val = v.strip()
+        if not val:
+            return None
+        extracted[k] = int(val) if val.isdigit() and k in ("limit", "year", "month") else val
+    return extracted
+
+
+def _extract_missing_id_slots(
+    question: str,
+    cached_intent: str,
+    already_extracted: dict[str, Any],
+) -> dict[str, Any]:
+    """Fallback ID slot extractor when phrasing varies from `cached_intent`.
+
+    When `_extract_slots_from_template()` returns `None` due to minor wording differences
+    (e.g. `"course"` vs `"program"`), this checks if `cached_intent` has a single
+    unfilled `{{slot}}` and `question` has a single unextracted alphanumeric/numeric ID
+    token (e.g. `p139761`), mapping that token to the missing slot.
+
+    Args:
+        question: Incoming raw user question.
+        cached_intent: Stored `normalized_intent` from the best vector match.
+        already_extracted: Slots already extracted by `normalize_question()`.
+
+    Returns:
+        Dict containing the inferred `{slot: value}` if unambiguous, else `{}`.
+    """
+    required_slots = [s for s in re.findall(r"\{\{([a-z0-9_]+)\}\}", cached_intent) if s not in already_extracted]
+    if not required_slots:
+        return {}
+
+    extracted_vals = {str(v).lower() for v in already_extracted.values()}
+    cached_words = set(re.findall(r"[a-z0-9_]+", cached_intent.lower()))
+    id_tokens = [
+        tok
+        for tok in re.findall(r"[A-Za-z0-9_-]+", question)
+        if any(ch.isdigit() for ch in tok)
+        and tok.lower() not in cached_words
+        and tok.lower() not in extracted_vals
+    ]
+
+    result: dict[str, Any] = {}
+    if len(required_slots) == 1 and len(id_tokens) == 1:
+        slot = required_slots[0]
+        val = id_tokens[0]
+        result[slot] = int(val) if val.isdigit() and slot in ("limit", "year", "month") else val
+    return result
+
+
 def canonicalize_sql(sql: str, dialect: str = "postgres") -> str:
     if "{{" in sql and "}}" in sql:
         return re.sub(r"\s+", " ", sql.strip()).rstrip(";")
@@ -332,8 +537,29 @@ _METRIC_DIMENSION_KEYWORDS = {
 }
 
 
-def _cache_match_covers_question(new_intent: str, cached_intent: str, cached_sql: str) -> bool:
-    """Reject cache hits when the new question requests extra metrics/columns/clauses."""
+def _cache_match_covers_question(
+    new_intent: str,
+    cached_intent: str,
+    cached_sql: str,
+    extracted_params: dict[str, Any] | None = None,
+) -> bool:
+    """Validate that a vector-matched cache entry safely covers the incoming question.
+
+    Rejects false-positive vector matches when:
+    1. The new question is significantly longer (extra clauses/requests).
+    2. It introduces metric/dimension keywords absent from both `cached_intent` and `cached_sql`.
+    3. It contains an alphanumeric/numeric ID token that wasn't extracted into `extracted_params`.
+    4. Required `{{slot}}` placeholders in `cached_intent` could not be populated.
+
+    Args:
+        new_intent: Normalized intent of the incoming question.
+        cached_intent: Stored `normalized_intent` of the candidate cache entry.
+        cached_sql: Stored `sql_template` of the candidate cache entry.
+        extracted_params: Merged slot values extracted from the incoming question.
+
+    Returns:
+        True if the cached template can safely serve the question, False otherwise.
+    """
     new_words = re.findall(r"[a-z0-9_]+", new_intent.lower())
     cached_words = set(re.findall(r"[a-z0-9_]+", cached_intent.lower()))
     if len(new_words) > max(len(cached_words) * 1.45, len(cached_words) + 4):
@@ -341,6 +567,19 @@ def _cache_match_covers_question(new_intent: str, cached_intent: str, cached_sql
     sql_lower = cached_sql.lower()
     for word in set(new_words):
         if word in _METRIC_DIMENSION_KEYWORDS and word not in cached_words and word not in sql_lower:
+            return False
+
+    # Reject if incoming question has an unextracted alphanumeric/numeric ID token not in cached_intent
+    extracted_vals = {str(v).lower() for v in (extracted_params or {}).values()}
+    for tok in set(new_words):
+        if any(ch.isdigit() for ch in tok) and tok not in cached_words and tok not in extracted_vals:
+            return False
+
+    # Reject if cached_intent requires {{slot}} placeholders that were not extracted
+    required_slots = set(re.findall(r"\{\{([a-z0-9_]+)\}\}", cached_intent))
+    if required_slots and not required_slots.issubset(set((extracted_params or {}).keys())):
+        # Allow month_year/year slots when date_from was extracted
+        if not ({"month_year", "month_year_end", "year"} & required_slots and "date_from" in (extracted_params or {})):
             return False
     return True
 
@@ -465,6 +704,14 @@ class SQLiteSemanticCache:
             if row["normalized_intent"] == normalized_intent:
                 return self._record_hit(row, 1.0, extracted_params)
 
+        # Template-guided slot alignment shortcut (handles arbitrary IDs like c02875 / program_id)
+        for row in rows:
+            if "{{" in row["normalized_intent"]:
+                aligned = _extract_slots_from_template(question, row["normalized_intent"])
+                if aligned is not None:
+                    merged = {**extracted_params, **aligned}
+                    return self._record_hit(row, 1.0, merged)
+
         q_vec = self._embed_one(normalized_intent)
         vectors = []
         valid_rows = []
@@ -485,10 +732,21 @@ class SQLiteSemanticCache:
             return None
 
         best_row = valid_rows[best_idx]
-        if not _cache_match_covers_question(normalized_intent, best_row["normalized_intent"], best_row["sql_template"]):
+        aligned = _extract_slots_from_template(question, best_row["normalized_intent"])
+        merged_extracted = {**extracted_params, **(aligned or {})}
+        if aligned is None:
+            merged_extracted.update(
+                _extract_missing_id_slots(question, best_row["normalized_intent"], merged_extracted)
+            )
+        if not _cache_match_covers_question(
+            normalized_intent,
+            best_row["normalized_intent"],
+            best_row["sql_template"],
+            merged_extracted,
+        ):
             return None
 
-        return self._record_hit(best_row, best_score, extracted_params)
+        return self._record_hit(best_row, best_score, merged_extracted)
 
     def _record_hit(self, row: sqlite3.Row, score: float, extracted_params: dict[str, Any]) -> SemanticMatch:
         now = datetime.now(timezone.utc).isoformat()
@@ -529,6 +787,10 @@ class SQLiteSemanticCache:
         final_intent = (intent_template or norm_intent).strip().lower()
         merged_params = {**extracted_params, **(params or {})}
         raw_template = sql_template or parameterize_sql(sql, merged_params)
+        if not sql_template:
+            raw_template, final_intent, merged_params = ast_parameterize_sql_and_intent(
+                question, raw_template, final_intent, merged_params
+            )
         final_sql = canonicalize_sql(raw_template)
         vec = self._embed_one(final_intent).astype(np.float32).tobytes()
         now = datetime.now(timezone.utc).isoformat()

@@ -21,7 +21,7 @@ async def lifespan(_app: FastAPI):
     init_users_db()
     init_dev_db_if_needed()
     if get_backend_mode() == "postgres" and os.environ.get("ROADSTER_DISABLE_WARMUP") != "1":
-        threading.Thread(target=warm_caches_for_desks, daemon=True).start()
+        threading.Thread(target=warm_caches_for_desks, kwargs={"loop": True}, daemon=True).start()
     yield
 
 

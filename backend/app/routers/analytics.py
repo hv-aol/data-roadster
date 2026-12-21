@@ -5,6 +5,7 @@ import contextvars
 import logging
 import random
 import re
+import threading
 import time
 from datetime import date, timedelta
 from typing import Any
@@ -70,14 +71,40 @@ _META_TTL_SECONDS = 900.0
 _OVERVIEW_TTL_SECONDS = 900.0
 _REPORT_TTL_SECONDS = 900.0
 _TTL_JITTER_RATIO = 0.20
+_WARM_REFRESH_INTERVAL_SECONDS = 660.0  # ~11 min (before 12-18 min TTL expires)
+_IN_FLIGHT_LOCK = threading.Lock()
+_IN_FLIGHT_KEYS: set[tuple[str, Any]] = set()
 _logger = logging.getLogger("roadster.cache")
 
 
-def _cache_get(cache: dict[Any, tuple[float, Any]], key: Any) -> Any | None:
+def _cache_get(
+    cache: dict[Any, tuple[float, Any]],
+    key: Any,
+    *,
+    cache_name: str = "",
+    refresh_fn: Any = None,
+) -> Any | None:
     entry = cache.get(key)
-    if entry and time.monotonic() < entry[0]:
-        return entry[1]
-    return None
+    if not entry:
+        return None
+    fresh_until, value = entry
+    if time.monotonic() >= fresh_until and refresh_fn is not None:
+        tag = (cache_name, key)
+        with _IN_FLIGHT_LOCK:
+            if tag not in _IN_FLIGHT_KEYS:
+                _IN_FLIGHT_KEYS.add(tag)
+
+                def _bg_refresh() -> None:
+                    try:
+                        refresh_fn()
+                    except Exception as exc:
+                        _logger.warning("Background SWR refresh failed (%s): %s", cache_name, exc)
+                    finally:
+                        with _IN_FLIGHT_LOCK:
+                            _IN_FLIGHT_KEYS.discard(tag)
+
+                threading.Thread(target=_bg_refresh, daemon=True).start()
+    return value
 
 
 def _cache_set(cache: dict[Any, tuple[float, Any]], key: Any, value: Any, base_ttl: float) -> None:
@@ -91,16 +118,22 @@ def _desk_filter_sql(desk_ids: list[int]) -> tuple[str, dict[str, Any]]:
     return f"desk_id IN ({placeholders})", params
 
 
-def _compute_meta(desk_ids: list[int], user_name: str = "system") -> dict[str, Any]:
+def _compute_meta(desk_ids: list[int], user_name: str = "system", *, force_refresh: bool = False) -> dict[str, Any]:
     staging_enabled = is_staging_mysql_configured()
     cache_key = (get_backend_mode(), staging_enabled, tuple(sorted(desk_ids)))
-    cached = _cache_get(_META_CACHE, cache_key)
-    if cached is not None:
-        return {
-            **cached,
-            "user": {"user_name": user_name, "desk_ids": desk_ids},
-            "active_desk_ids": desk_ids,
-        }
+    if not force_refresh:
+        cached = _cache_get(
+            _META_CACHE,
+            cache_key,
+            cache_name="meta",
+            refresh_fn=lambda: _compute_meta(desk_ids, user_name=user_name, force_refresh=True),
+        )
+        if cached is not None:
+            return {
+                **cached,
+                "user": {"user_name": user_name, "desk_ids": desk_ids},
+                "active_desk_ids": desk_ids,
+            }
 
     events_meta_df = run_query(
         """
@@ -233,11 +266,17 @@ def _compute_desk_bucket_metrics(
     }
 
 
-def _compute_overview(desk_ids: list[int]) -> dict[str, Any]:
+def _compute_overview(desk_ids: list[int], *, force_refresh: bool = False) -> dict[str, Any]:
     cache_key = (get_backend_mode(), tuple(sorted(desk_ids)))
-    cached = _cache_get(_OVERVIEW_CACHE, cache_key)
-    if cached is not None:
-        return cached
+    if not force_refresh:
+        cached = _cache_get(
+            _OVERVIEW_CACHE,
+            cache_key,
+            cache_name="overview",
+            refresh_fn=lambda: _compute_overview(desk_ids, force_refresh=True),
+        )
+        if cached is not None:
+            return cached
 
     kpis_sql = (
         load_query_file("overview_kpis.sql")
@@ -303,35 +342,48 @@ def _default_one_year_window() -> tuple[date, date]:
     return _default_months_window(12)
 
 
-def warm_caches_for_desks(desk_sets: list[list[int]] | None = None) -> None:
+def warm_caches_for_desks(desk_sets: list[list[int]] | None = None, *, loop: bool = False) -> None:
     targets = desk_sets or [
         [CHILD_TEEN_DESK_ID, HP_DESK_ID],
         [CHILD_TEEN_DESK_ID],
         [HP_DESK_ID],
     ]
-    default_from, default_to = _default_months_window(3)
-    for idx, d_ids in enumerate(targets):
-        if idx > 0:
-            time.sleep(random.uniform(0.3, 1.0))
-        try:
-            _logger.info("Pre-warming caches for desk_ids=%s", d_ids)
-            _compute_meta(d_ids)
-            _compute_overview(d_ids)
-            _compute_teacher_report(
-                TeacherReportRequest(date_from=default_from, date_to=default_to),
-                d_ids,
-            )
-            _compute_courses_report(
-                desk_ids=d_ids,
-                date_from=default_from,
-                date_to=default_to,
-            )
-            _logger.info("Pre-warmed all caches for desk_ids=%s", d_ids)
-        except Exception as exc:
-            _logger.warning("Cache pre-warm failed for desk_ids=%s: %s", d_ids, exc)
+    while True:
+        default_from, default_to = _default_months_window(3)
+        for idx, d_ids in enumerate(targets):
+            if idx > 0:
+                time.sleep(random.uniform(0.3, 1.0))
+            try:
+                _logger.info("Pre-warming caches for desk_ids=%s", d_ids)
+                _compute_meta(d_ids, force_refresh=True)
+                _compute_overview(d_ids, force_refresh=True)
+                _compute_teacher_report(
+                    TeacherReportRequest(date_from=default_from, date_to=default_to),
+                    d_ids,
+                    force_refresh=True,
+                )
+                _compute_courses_report(
+                    desk_ids=d_ids,
+                    date_from=default_from,
+                    date_to=default_to,
+                    force_refresh=True,
+                )
+                _logger.info("Pre-warmed all caches for desk_ids=%s", d_ids)
+            except Exception as exc:
+                _logger.warning("Cache pre-warm failed for desk_ids=%s: %s", d_ids, exc)
+        if not loop:
+            break
+        sleep_s = _WARM_REFRESH_INTERVAL_SECONDS * random.uniform(0.85, 1.15)
+        _logger.info("Next background cache refresh in %.0fs", sleep_s)
+        time.sleep(sleep_s)
 
 
-def _compute_teacher_report(req: TeacherReportRequest, desk_ids: list[int]) -> TeacherReportResponse:
+def _compute_teacher_report(
+    req: TeacherReportRequest,
+    desk_ids: list[int],
+    *,
+    force_refresh: bool = False,
+) -> TeacherReportResponse:
     cleaned_codes = sorted({c.strip().upper() for c in req.teacher_codes if c.strip()})
     cleaned_cids = sorted({str(cid).strip() for cid in req.course_type_ids if str(cid).strip()})
     emp_key = (req.employment_type or "all").strip().lower()
@@ -349,9 +401,15 @@ def _compute_teacher_report(req: TeacherReportRequest, desk_ids: list[int]) -> T
         req.date_from,
         req.date_to,
     )
-    cached = _cache_get(_TEACHER_REPORT_CACHE, cache_key)
-    if cached is not None:
-        return cached
+    if not force_refresh:
+        cached = _cache_get(
+            _TEACHER_REPORT_CACHE,
+            cache_key,
+            cache_name="teacher_report",
+            refresh_fn=lambda: _compute_teacher_report(req, desk_ids, force_refresh=True),
+        )
+        if cached is not None:
+            return cached
 
     where_clauses: list[str] = ["1=1"]
     params: dict[str, Any] = {}
@@ -727,6 +785,7 @@ def _compute_courses_report(
     date_to: date | None = None,
     search: str | None = None,
     program_id: str | None = None,
+    force_refresh: bool = False,
 ) -> DataFrameResponse:
     cleaned_cids = sorted({str(cid).strip() for cid in (course_type_ids or []) if str(cid).strip()})
     pid_clean = (program_id or "").strip()
@@ -743,9 +802,27 @@ def _compute_courses_report(
         (search or "").strip().lower(),
         pid_clean.lower(),
     )
-    cached = _cache_get(_COURSES_REPORT_CACHE, cache_key)
-    if cached is not None:
-        return cached
+    if not force_refresh:
+        cached = _cache_get(
+            _COURSES_REPORT_CACHE,
+            cache_key,
+            cache_name="courses_report",
+            refresh_fn=lambda: _compute_courses_report(
+                desk_ids=desk_ids,
+                apex_name=apex_name,
+                district=district,
+                desk_id=desk_id,
+                course_type_ids=course_type_ids,
+                status=status,
+                date_from=date_from,
+                date_to=date_to,
+                search=search,
+                program_id=program_id,
+                force_refresh=True,
+            ),
+        )
+        if cached is not None:
+            return cached
 
     where_clauses: list[str] = ["1=1"]
     params: dict[str, Any] = {}

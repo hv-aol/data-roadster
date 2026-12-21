@@ -70,7 +70,7 @@ def _get_postgres_conninfo() -> tuple[str, dict[str, Any]]:
     dsn = os.environ.get("DATABASE_URL", "").strip()
     kwargs: dict[str, Any] = {
         "options": "-c default_transaction_read_only=on",
-        "connect_timeout": 10,
+        "connect_timeout": 30,
     }
     sslmode = os.environ.get("PGSSLMODE", "").strip()
     sslrootcert = os.environ.get("PGSSLROOTCERT", "").strip()
