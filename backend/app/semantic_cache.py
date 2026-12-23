@@ -235,9 +235,10 @@ def normalize_question(question: str) -> tuple[str, dict[str, Any]]:
 def parameterize_sql(sql: str, params: dict[str, Any]) -> str:
     """Replace extracted literal slot values in SQL with {{placeholder}} tokens."""
     templated = sql
-    if "teacher_code" in params:
-        code = re.escape(str(params["teacher_code"]))
-        templated = re.sub(rf"'{code}'", "{{teacher_code}}", templated, flags=re.IGNORECASE)
+    for id_slot in ("teacher_code", "program_id", "course_id"):
+        if id_slot in params:
+            val_re = re.escape(str(params[id_slot]))
+            templated = re.sub(rf"'{val_re}'", f"{{{{{id_slot}}}}}", templated, flags=re.IGNORECASE)
     if "state" in params:
         st = re.escape(str(params["state"]))
         templated = re.sub(rf"'{st}'", "{{state}}", templated, flags=re.IGNORECASE)
@@ -351,11 +352,18 @@ def ast_parameterize_sql_and_intent(
         raw_val = str(lit_node.this)
         if not raw_val or "{{" in raw_val:
             continue
-        if raw_val.lower() in _SKIP_AST_LITERALS or raw_val.lower() in existing_vals:
+        if raw_val.lower() in _SKIP_AST_LITERALS:
             continue
 
         # Only parameterize literals that actually appear as a token in the user's question
         if not re.search(rf"(?<!\w){re.escape(raw_val)}(?!\w)", q_lower, flags=re.IGNORECASE):
+            continue
+
+        # Skip only if this exact literal is already absent from the SQL (i.e. already parameterized)
+        if lit_node.is_string:
+            if not re.search(rf"'{re.escape(raw_val)}'", updated_sql, flags=re.IGNORECASE):
+                continue
+        elif not re.search(rf"\b{re.escape(raw_val)}\b", updated_sql):
             continue
 
         slot = col_name
@@ -595,10 +603,17 @@ def _cache_match_covers_question(
 
     # Reject if cached_intent requires {{slot}} placeholders that were not extracted
     required_slots = set(re.findall(r"\{\{([a-z0-9_]+)\}\}", cached_intent))
-    if required_slots and not required_slots.issubset(set((extracted_params or {}).keys())):
-        # Allow month_year/year slots when date_from was extracted
-        if not ({"month_year", "month_year_end", "year"} & required_slots and "date_from" in (extracted_params or {})):
-            return False
+    if required_slots:
+        if extracted_params is None:
+            new_slots = set(re.findall(r"\{\{([a-z0-9_]+)\}\}", new_intent))
+            if not required_slots.issubset(new_slots):
+                return False
+        else:
+            available_slots = set(extracted_params.keys())
+            if "date_from" in extracted_params:
+                available_slots.update({"month_year", "month_year_end", "year"})
+            if not required_slots.issubset(available_slots):
+                return False
     return True
 
 
@@ -804,8 +819,8 @@ class SQLiteSemanticCache:
         norm_intent, extracted_params = normalize_question(question)
         final_intent = (intent_template or norm_intent).strip().lower()
         merged_params = {**extracted_params, **(params or {})}
-        raw_template = sql_template or parameterize_sql(sql, merged_params)
-        if not sql_template:
+        raw_template = parameterize_sql(sql_template or sql, merged_params)
+        if "{{" not in raw_template:
             raw_template, final_intent, merged_params = ast_parameterize_sql_and_intent(
                 question, raw_template, final_intent, merged_params
             )

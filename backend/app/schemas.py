@@ -45,6 +45,7 @@ class TeacherReportResponse(BaseModel):
     summary_by_course_type: DataFrameResponse
     summary_by_teacher: DataFrameResponse | None = None
     events: DataFrameResponse
+    merged_events: DataFrameResponse | None = None
     summary: dict[str, Any]
 
 

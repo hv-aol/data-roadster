@@ -301,6 +301,9 @@ def test_sql_ast_allowlist_and_semantic_cache_flow(tmp_path: Path, monkeypatch: 
         status="active",
     )
     assert prog_id > 0
+    stored_prog = next(e for e in real_cache.list_entries() if e["id"] == prog_id)
+    assert "{{program_id}}" in stored_prog["sql_template"]
+    assert "c02875" not in stored_prog["sql_template"]
     prog_hit = real_cache.lookup("show details of course with program_id c09999", schema_hash="test_hash")
     assert prog_hit is not None
     assert "c09999" in prog_hit.sql

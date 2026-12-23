@@ -464,6 +464,7 @@ def _compute_teacher_report(
     where_sql = " AND ".join(where_clauses)
     summary_sql = load_query_file("teacher_performance_summary.sql").replace("{{WHERE_CLAUSE}}", where_sql)
     events_sql = load_query_file("teacher_performance_events.sql").replace("{{WHERE_CLAUSE}}", where_sql)
+    merged_sql = load_query_file("teacher_performance_merged.sql").replace("{{WHERE_CLAUSE}}", where_sql)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         f_sum = pool.submit(contextvars.copy_context().run, run_query, summary_sql, params, desk_ids=desk_ids)
@@ -511,6 +512,52 @@ def _compute_teacher_report(
             ]
         )
 
+    if not events_df.empty:
+        merged_source = events_display_df.copy()
+        merged_source["_teacher_label"] = (
+            merged_source["teacher_code"].fillna("").astype(str).str.strip()
+            + " ("
+            + merged_source["teacher_name"].fillna("").astype(str).str.strip()
+            + ")"
+        )
+        merged_events_df = (
+            merged_source.groupby("program_id", as_index=False, dropna=False)
+            .agg(
+                course_event_name=("course_event_name", "first"),
+                course_type_id=("course_type_id", "first"),
+                course_type_name=("course_type_name", "first"),
+                event_start_date=("event_start_date", "first"),
+                event_city=("event_city", "first"),
+                event_district=("event_district", "first"),
+                event_state=("event_state", "first"),
+                apex_name=("apex_name", "first"),
+                desk_name=("desk_name", "first"),
+                teacher_count=("teacher_code", "nunique"),
+                teachers=("_teacher_label", lambda s: ", ".join(sorted({x for x in s if x and x != " ()"}))),
+                participants_attended=("participants_attended", "sum"),
+            )
+            .sort_values(by="event_start_date", ascending=False)
+            .reset_index(drop=True)
+        )
+    else:
+        merged_events_df = pd.DataFrame(
+            columns=[
+                "program_id",
+                "course_event_name",
+                "course_type_id",
+                "course_type_name",
+                "event_start_date",
+                "event_city",
+                "event_district",
+                "event_state",
+                "apex_name",
+                "desk_name",
+                "teacher_count",
+                "teachers",
+                "participants_attended",
+            ]
+        )
+
     summary_resp = dataframe_to_response(
         summary_df,
         sql_query=summary_sql,
@@ -542,10 +589,22 @@ def _compute_teacher_report(
             title="Participants by Individual Course Event",
         ),
     )
+    merged_events_resp = dataframe_to_response(
+        merged_events_df,
+        sql_query=merged_sql,
+        sql_params=params,
+        suggested_chart=ChartSuggestion(
+            chart_type="bar",
+            x_key="course_event_name",
+            y_keys=["participants_attended"],
+            title="Participants by Program (Merged Teachers)",
+        ),
+    )
     resp = TeacherReportResponse(
         summary_by_course_type=summary_resp,
         summary_by_teacher=teacher_summary_resp,
         events=events_resp,
+        merged_events=merged_events_resp,
         summary={
             "teachers_matched": teachers_matched,
             "total_courses_taught": total_courses,

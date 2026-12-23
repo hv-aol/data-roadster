@@ -76,6 +76,7 @@ export interface TeacherReportResponse {
   summary_by_course_type: DataFrameResponse;
   summary_by_teacher?: DataFrameResponse;
   events: DataFrameResponse;
+  merged_events?: DataFrameResponse;
   summary: Record<string, string | number | null>;
 }
 

@@ -32,6 +32,7 @@ export function TeacherPerformanceView({ meta, isActive = true, deskIds }: Teach
   const [dateFrom, setDateFrom] = useState(defaults.from);
   const [dateTo, setDateTo] = useState(defaults.to);
   const [data, setData] = useState<TeacherReportResponse | null>(null);
+  const [eventViewMode, setEventViewMode] = useState<"teacher_course" | "merged_program">("teacher_course");
   const [lastQueryContext, setLastQueryContext] = useState<{
     codes: string[];
     apex: string;
@@ -433,7 +434,44 @@ export function TeacherPerformanceView({ meta, isActive = true, deskIds }: Teach
               maxHeightClass="max-h-[360px]"
             />
           )}
-          <DataTable data={data.events} title="Individual Course Events" />
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-xs">
+            <span className="text-xs font-semibold text-slate-700">Course Events View</span>
+            <div className="flex flex-wrap items-center gap-4 text-xs">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700">
+                <input
+                  type="radio"
+                  name="teacher-events-view-mode"
+                  checked={eventViewMode === "teacher_course"}
+                  onChange={() => setEventViewMode("teacher_course")}
+                  className="text-indigo-600 focus:ring-indigo-500"
+                />
+                <span>By Teacher &amp; Course</span>
+              </label>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700">
+                <input
+                  type="radio"
+                  name="teacher-events-view-mode"
+                  checked={eventViewMode === "merged_program"}
+                  onChange={() => setEventViewMode("merged_program")}
+                  className="text-indigo-600 focus:ring-indigo-500"
+                />
+                <span>Merged by Program ID (Teachers List + Summed Pax)</span>
+              </label>
+            </div>
+          </div>
+
+          <DataTable
+            data={
+              eventViewMode === "merged_program" && data.merged_events
+                ? data.merged_events
+                : data.events
+            }
+            title={
+              eventViewMode === "merged_program"
+                ? "Course Events (Merged by Program ID)"
+                : "Individual Course Events (1 Row per Teacher & Course)"
+            }
+          />
         </>
       )}
     </div>
