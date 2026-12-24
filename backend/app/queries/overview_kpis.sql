@@ -22,7 +22,13 @@ SELECT
     ) AS hp_courses,
     COALESCE(SUM(total_registered_participants) FILTER (
         WHERE desk_id = {{HP_DESK_ID}}
-    ), 0) AS hp_participants
+    ), 0) AS hp_participants,
+    COUNT(DISTINCT global_event_id) FILTER (
+        WHERE desk_id = {{DESK_27_ID}}
+    ) AS desk_27_courses,
+    COALESCE(SUM(total_registered_participants) FILTER (
+        WHERE desk_id = {{DESK_27_ID}}
+    ), 0) AS desk_27_participants
 FROM v_llm_secure_event_summary
 WHERE COALESCE(event_status, 'Not Cancelled') != 'Cancelled'
   AND event_start_date >= (CURRENT_DATE - INTERVAL '3 months')

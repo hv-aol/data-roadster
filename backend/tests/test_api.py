@@ -69,6 +69,8 @@ def test_overview_kpis_and_dataframes():
             "ip_combined_participants",
             "hp_courses",
             "hp_participants",
+            "desk_27_courses",
+            "desk_27_participants",
         ):
             assert key in data["kpis"]
             assert data["kpis"][key] >= 0

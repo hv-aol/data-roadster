@@ -17,6 +17,7 @@ from fastapi.responses import StreamingResponse
 from ..auth import AuthenticatedUser, get_current_user
 from ..constants import (
     CHILD_TEEN_DESK_ID,
+    DESK_27_ID,
     HP_DESK_ID,
     IP_COMBINED_COURSE_IDS,
     IP_GENERAL_COURSE_IDS,
@@ -282,6 +283,7 @@ def _compute_overview(desk_ids: list[int], *, force_refresh: bool = False) -> di
         load_query_file("overview_kpis.sql")
         .replace("{{CHILD_TEEN_DESK_ID}}", str(CHILD_TEEN_DESK_ID))
         .replace("{{HP_DESK_ID}}", str(HP_DESK_ID))
+        .replace("{{DESK_27_ID}}", str(DESK_27_ID))
         .replace("{{IP_GENERAL_COURSE_IDS}}", sql_string_list(IP_GENERAL_COURSE_IDS))
         .replace("{{IP_VACATION_COURSE_IDS}}", sql_string_list(IP_VACATION_COURSE_IDS))
         .replace("{{IP_COMBINED_COURSE_IDS}}", sql_string_list(IP_COMBINED_COURSE_IDS))

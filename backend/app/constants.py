@@ -2,6 +2,7 @@ from __future__ import annotations
 
 CHILD_TEEN_DESK_ID = 1
 HP_DESK_ID = 22
+DESK_27_ID = 27
 
 IP_GENERAL_COURSE_IDS: tuple[str, ...] = ("900", "903", "925")
 IP_VACATION_COURSE_IDS: tuple[str, ...] = ("913", "914")

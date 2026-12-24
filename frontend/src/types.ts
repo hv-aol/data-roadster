@@ -143,6 +143,8 @@ export interface OverviewResponse {
     ip_combined_participants: number;
     hp_courses: number;
     hp_participants: number;
+    desk_27_courses?: number;
+    desk_27_participants?: number;
   };
   desk_breakdown: DataFrameResponse;
   apex_distribution: DataFrameResponse;

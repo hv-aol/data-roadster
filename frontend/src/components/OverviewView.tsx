@@ -1,15 +1,16 @@
 import { BookOpen, Users } from "lucide-react";
-import type { OverviewResponse } from "../types";
+import type { DeskMeta, OverviewResponse } from "../types";
 import { GraphStudio } from "./GraphStudio";
 
 interface OverviewViewProps {
   overview: OverviewResponse | null;
   loading: boolean;
   deskIds: number[];
+  desks?: DeskMeta[];
   onNavigate: (tab: "teachers" | "courses" | "participants" | "nlp") => void;
 }
 
-export function OverviewView({ overview, loading, deskIds, onNavigate }: OverviewViewProps) {
+export function OverviewView({ overview, loading, deskIds, desks, onNavigate }: OverviewViewProps) {
   if (loading || !overview) {
     return (
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -23,6 +24,8 @@ export function OverviewView({ overview, loading, deskIds, onNavigate }: Overvie
   const { kpis } = overview;
   const hasIp = deskIds.includes(1);
   const hasHp = deskIds.includes(22);
+  const hasDesk27 = deskIds.includes(27);
+  const desk27Name = desks?.find((d) => d.desk_id === 27)?.desk_name ?? "Desk 27";
 
   type CardItem = {
     label: string;
@@ -119,6 +122,27 @@ export function OverviewView({ overview, loading, deskIds, onNavigate }: Overvie
         label: "HP (All Courses) · Participants",
         value: Number(kpis.hp_participants ?? 0),
         sub: "HP Desk · Last 3 months",
+        icon: Users,
+        color: "text-emerald-600 bg-emerald-50",
+        target: "participants",
+      },
+    );
+  }
+
+  if (hasDesk27) {
+    cards.push(
+      {
+        label: `${desk27Name} (All Courses) · Courses`,
+        value: Number(kpis.desk_27_courses ?? 0),
+        sub: `${desk27Name} · Last 3 months`,
+        icon: BookOpen,
+        color: "text-indigo-600 bg-indigo-50",
+        target: "courses",
+      },
+      {
+        label: `${desk27Name} (All Courses) · Participants`,
+        value: Number(kpis.desk_27_participants ?? 0),
+        sub: `${desk27Name} · Last 3 months`,
         icon: Users,
         color: "text-emerald-600 bg-emerald-50",
         target: "participants",

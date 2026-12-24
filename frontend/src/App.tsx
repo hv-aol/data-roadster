@@ -256,7 +256,7 @@ export function App() {
           )}
 
           <div className={safeActiveTab === "overview" ? "block" : "hidden"}>
-            <OverviewView overview={overview} loading={loading} deskIds={user.desk_ids} onNavigate={setActiveTab} />
+            <OverviewView overview={overview} loading={loading} deskIds={user.desk_ids} desks={meta?.desks} onNavigate={setActiveTab} />
           </div>
           <div className={safeActiveTab === "teachers" ? "block" : "hidden"}>
             <TeacherPerformanceView meta={meta} isActive={safeActiveTab === "teachers"} deskIds={user.desk_ids} />
