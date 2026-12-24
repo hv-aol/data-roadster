@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { MapPin, Play, RotateCcw } from "lucide-react";
 import { fetchApexPerformance } from "../api";
 import type { ApexPerformanceResponse, MetaResponse } from "../types";
@@ -19,9 +19,8 @@ function getDefaultDates() {
   return { from: fmt(threeMonthsAgo), to: fmt(today) };
 }
 
-export function ApexPerformanceView({ meta, isActive = true }: ApexPerformanceViewProps) {
+export function ApexPerformanceView({ meta }: ApexPerformanceViewProps) {
   const defaults = getDefaultDates();
-  const hasLoadedRef = useRef(false);
   const [apexName, setApexName] = useState("");
   const [selectedCourseIds, setSelectedCourseIds] = useState<string[]>([]);
   const [dateFrom, setDateFrom] = useState(defaults.from);
@@ -53,14 +52,6 @@ export function ApexPerformanceView({ meta, isActive = true }: ApexPerformanceVi
       setLoading(false);
     }
   };
-
-  useEffect(() => {
-    if (isActive && !hasLoadedRef.current) {
-      hasLoadedRef.current = true;
-      void runReport();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isActive]);
 
   return (
     <div className="space-y-5">

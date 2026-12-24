@@ -241,6 +241,8 @@ def parameterize_sql(sql: str, params: dict[str, Any]) -> str:
             templated = re.sub(rf"'{val_re}'", f"{{{{{id_slot}}}}}", templated, flags=re.IGNORECASE)
     if "state" in params:
         st = re.escape(str(params["state"]))
+        templated = re.sub(rf"'{st}\s+Apex'", "{{state}} || ' Apex'", templated, flags=re.IGNORECASE)
+        templated = re.sub(rf"'%{st}%'", "'%' || {{state}} || '%'", templated, flags=re.IGNORECASE)
         templated = re.sub(rf"'{st}'", "{{state}}", templated, flags=re.IGNORECASE)
     if "employment_type" in params:
         emp = re.escape(str(params["employment_type"]))

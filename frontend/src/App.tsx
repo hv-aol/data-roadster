@@ -80,18 +80,20 @@ export function App() {
     model: "",
   });
 
-  const loadPortalData = useCallback(async () => {
+  const loadPortalData = useCallback(() => {
     setLoading(true);
     setApiError(null);
-    try {
-      const [metaRes, overviewRes] = await Promise.all([fetchMeta(), fetchOverview()]);
-      setMeta(metaRes);
-      setOverview(overviewRes);
-    } catch (err) {
-      setApiError(err instanceof Error ? err.message : "Unable to connect to analytics API.");
-    } finally {
-      setLoading(false);
-    }
+    void fetchMeta()
+      .then((metaRes) => setMeta(metaRes))
+      .catch((err) => {
+        setApiError((prev) => prev ?? (err instanceof Error ? err.message : "Unable to load metadata."));
+      });
+    void fetchOverview()
+      .then((overviewRes) => setOverview(overviewRes))
+      .catch((err) => {
+        setApiError(err instanceof Error ? err.message : "Unable to connect to analytics API.");
+      })
+      .finally(() => setLoading(false));
   }, []);
 
   useEffect(() => {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Filter, MapPin, RotateCcw } from "lucide-react";
 import { fetchCoursesReport } from "../api";
 import type { DataFrameResponse, MetaResponse } from "../types";
@@ -19,9 +19,8 @@ function getDefaultDates() {
   return { from: fmt(threeMonthsAgo), to: fmt(today) };
 }
 
-export function CourseExplorerView({ meta, isActive = true }: CourseExplorerViewProps) {
+export function CourseExplorerView({ meta }: CourseExplorerViewProps) {
   const defaults = getDefaultDates();
-  const hasLoadedRef = useRef(false);
   const [apexName, setApexName] = useState("");
   const [district, setDistrict] = useState("");
   const [deskId, setDeskId] = useState("");
@@ -67,14 +66,6 @@ export function CourseExplorerView({ meta, isActive = true }: CourseExplorerView
       setLoading(false);
     }
   };
-
-  useEffect(() => {
-    if (isActive && !hasLoadedRef.current) {
-      hasLoadedRef.current = true;
-      void loadCourses();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isActive]);
 
   const resetFilters = () => {
     const d = getDefaultDates();

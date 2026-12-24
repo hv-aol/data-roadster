@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { AlertTriangle, Play, RotateCcw, Users } from "lucide-react";
 import { fetchTeacherReport } from "../api";
 import type { MetaResponse, TeacherReportResponse } from "../types";
@@ -20,9 +20,8 @@ function getDefaultDates() {
   return { from: fmt(threeMonthsAgo), to: fmt(today) };
 }
 
-export function TeacherPerformanceView({ meta, isActive = true, deskIds }: TeacherPerformanceViewProps) {
+export function TeacherPerformanceView({ meta, deskIds }: TeacherPerformanceViewProps) {
   const defaults = getDefaultDates();
-  const hasLoadedRef = useRef(false);
   const [codesInput, setCodesInput] = useState("");
   const [selectedCourseIds, setSelectedCourseIds] = useState<string[]>([]);
   const [employmentType, setEmploymentType] = useState("all");
@@ -83,14 +82,6 @@ export function TeacherPerformanceView({ meta, isActive = true, deskIds }: Teach
       setLoading(false);
     }
   };
-
-  useEffect(() => {
-    if (isActive && !hasLoadedRef.current) {
-      hasLoadedRef.current = true;
-      void runReport();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isActive]);
 
   const toggleTeacherChip = (code: string) => {
     const existing = codesInput

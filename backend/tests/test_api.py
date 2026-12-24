@@ -332,6 +332,22 @@ def test_sql_ast_allowlist_and_semantic_cache_flow(tmp_path: Path, monkeypatch: 
     real_cache.delete_entry(prog_id2)
     real_cache.delete_entry(prog_id)
 
+    # State + Apex parameterization: 'Haryana Apex' -> {{state}} || ' Apex'
+    apex_cid = real_cache.store(
+        "show all courses in Haryana apex in dec 2025",
+        "SELECT COUNT(*) FROM v_llm_secure_event_summary WHERE apex_name = 'Haryana Apex' AND event_start_date >= '2025-12-01'",
+        "apex_courses",
+        schema_hash="test_hash",
+        status="active",
+    )
+    stored_apex = next(e for e in real_cache.list_entries() if e["id"] == apex_cid)
+    assert "{{state}} || ' Apex'" in stored_apex["sql_template"]
+    assert "Haryana" not in stored_apex["sql_template"]
+    apex_hit = real_cache.lookup("show all courses in Karnataka apex in jan 2026", schema_hash="test_hash")
+    assert apex_hit is not None
+    assert "'Karnataka' || ' Apex'" in apex_hit.sql
+    real_cache.delete_entry(apex_cid)
+
     calls = {"n": 0}
 
     async def fake_llm(prompt: str, endpoint: str, api_key: str | None, model: str | None, tenant_id: int | None = None):
