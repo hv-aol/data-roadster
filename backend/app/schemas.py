@@ -96,6 +96,7 @@ class NLPQueryRequest(BaseModel):
 
 class NLPQueryResponse(DataFrameResponse):
     answer: str
+    explanation: str | None = None
     mode: Literal["external_llm", "semantic_cache"]
     intent: str
     confidence_score: float | None = None

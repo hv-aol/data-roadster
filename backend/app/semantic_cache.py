@@ -58,6 +58,7 @@ class SemanticMatch:
     confidence_score: float
     intent: str = "semantic_cache_hit"
     answer: str | None = None
+    explanation: str | None = None
     cache_id: int | None = None
     normalized_intent: str | None = None
 
@@ -648,6 +649,7 @@ class SQLiteSemanticCache:
                     params_json TEXT NOT NULL DEFAULT '{}',
                     intent_label TEXT NOT NULL,
                     answer_template TEXT,
+                    explanation TEXT,
                     schema_hash TEXT NOT NULL,
                     status TEXT NOT NULL DEFAULT 'active',
                     hit_count INTEGER NOT NULL DEFAULT 0,
@@ -666,6 +668,8 @@ class SQLiteSemanticCache:
                 conn.execute("ALTER TABLE semantic_cache ADD COLUMN review_note TEXT")
             if "flagged_by" not in cols:
                 conn.execute("ALTER TABLE semantic_cache ADD COLUMN flagged_by TEXT")
+            if "explanation" not in cols:
+                conn.execute("ALTER TABLE semantic_cache ADD COLUMN explanation TEXT")
             conn.commit()
 
     def _get_embedder(self) -> _FastEmbedder | _HashEmbedder:
@@ -800,6 +804,7 @@ class SQLiteSemanticCache:
             confidence_score=round(score, 4),
             intent=row["intent_label"],
             answer=row["answer_template"],
+            explanation=row["explanation"] if "explanation" in row.keys() else None,
             cache_id=int(row["id"]),
             normalized_intent=row["normalized_intent"],
         )
@@ -812,6 +817,7 @@ class SQLiteSemanticCache:
         *,
         schema_hash: str = "",
         answer: str | None = None,
+        explanation: str | None = None,
         intent_template: str | None = None,
         sql_template: str | None = None,
         params: dict[str, Any] | None = None,
@@ -835,16 +841,17 @@ class SQLiteSemanticCache:
                 """
                 INSERT INTO semantic_cache (
                     normalized_intent, sample_question, sql_template, params_json,
-                    intent_label, answer_template, schema_hash, status, hit_count,
+                    intent_label, answer_template, explanation, schema_hash, status, hit_count,
                     last_confidence, created_by, embedding, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1.0, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1.0, ?, ?, ?, ?)
                 ON CONFLICT(normalized_intent) DO UPDATE SET
                     sample_question = excluded.sample_question,
                     sql_template = excluded.sql_template,
                     params_json = excluded.params_json,
                     intent_label = excluded.intent_label,
                     answer_template = excluded.answer_template,
+                    explanation = excluded.explanation,
                     schema_hash = excluded.schema_hash,
                     status = excluded.status,
                     embedding = excluded.embedding,
@@ -857,6 +864,7 @@ class SQLiteSemanticCache:
                     json.dumps(merged_params),
                     intent,
                     answer,
+                    explanation,
                     schema_hash,
                     status,
                     created_by,
@@ -887,7 +895,7 @@ class SQLiteSemanticCache:
             rows = conn.execute(
                 f"""
                 SELECT id, normalized_intent, sample_question, sql_template, params_json,
-                       intent_label, answer_template, schema_hash, status, hit_count,
+                       intent_label, answer_template, explanation, schema_hash, status, hit_count,
                        last_confidence, created_by, review_note, flagged_by, created_at, updated_at
                 FROM semantic_cache
                 {where}
@@ -904,6 +912,7 @@ class SQLiteSemanticCache:
                 "params": json.loads(r["params_json"] or "{}"),
                 "intent_label": r["intent_label"],
                 "answer_template": r["answer_template"],
+                "explanation": r["explanation"],
                 "schema_hash": r["schema_hash"],
                 "status": r["status"],
                 "hit_count": int(r["hit_count"]),

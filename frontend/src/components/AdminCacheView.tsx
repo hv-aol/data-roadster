@@ -295,6 +295,13 @@ export function AdminCacheView({
                   </div>
                 </div>
 
+                {entry.explanation && (
+                  <div className="mt-2 rounded-lg border border-stone-200 bg-stone-50 px-3 py-1.5 text-xs text-stone-700">
+                    <span className="font-semibold text-stone-800">What this query does:</span>{" "}
+                    {entry.explanation}
+                  </div>
+                )}
+
                 {entry.review_note && (
                   <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-900">
                     Review note{entry.flagged_by ? ` (${entry.flagged_by})` : ""}: {entry.review_note}

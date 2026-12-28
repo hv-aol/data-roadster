@@ -25,6 +25,7 @@ export interface DataFrameResponse {
 
 export interface NLPQueryResponse extends DataFrameResponse {
   answer: string;
+  explanation?: string | null;
   mode: "external_llm" | "semantic_cache";
   intent: string;
   confidence_score?: number | null;
@@ -41,6 +42,7 @@ export interface SemanticCacheEntry {
   params: Record<string, unknown>;
   intent_label: string;
   answer_template?: string | null;
+  explanation?: string | null;
   schema_hash: string;
   status: "active" | "pending_review" | "stale" | "flagged" | "invalid";
   hit_count: number;

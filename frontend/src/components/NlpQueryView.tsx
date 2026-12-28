@@ -251,7 +251,7 @@ export function NlpQueryView({ llmConfig, onUpdateLlmConfig }: NlpQueryViewProps
               </div>
             </div>
 
-            {result.sql_query && (
+            {(result.sql_query || result.explanation) && (
               <div className="mt-2">
                 <button
                   type="button"
@@ -259,12 +259,26 @@ export function NlpQueryView({ llmConfig, onUpdateLlmConfig }: NlpQueryViewProps
                   className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 hover:underline"
                 >
                   {showSql ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                  {showSql ? "Hide generated SQL" : "Inspect generated SQL"}
+                  {showSql
+                    ? "Hide query details"
+                    : result.explanation
+                      ? "Inspect explanation & generated SQL"
+                      : "Inspect generated SQL"}
                 </button>
                 {showSql && (
-                  <pre className="mt-2 overflow-x-auto rounded-lg bg-slate-900 p-3 text-[11px] text-slate-100">
-                    {result.sql_query}
-                  </pre>
+                  <div className="mt-2 space-y-2">
+                    {result.explanation && (
+                      <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700">
+                        <span className="font-semibold text-slate-900">What this query does: </span>
+                        {result.explanation}
+                      </div>
+                    )}
+                    {result.sql_query && (
+                      <pre className="overflow-x-auto rounded-lg bg-slate-900 p-3 text-[11px] text-slate-100">
+                        {result.sql_query}
+                      </pre>
+                    )}
+                  </div>
                 )}
               </div>
             )}

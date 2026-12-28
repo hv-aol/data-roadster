@@ -91,6 +91,7 @@ class LLMGeneratedResponse(BaseModel):
     sql_template: str | None = None
     params: dict[str, Any] = Field(default_factory=dict)
     answer: str | None = None
+    explanation: str | None = None
     suggested_chart: dict[str, Any] | None = None
 
 
@@ -165,6 +166,7 @@ async def _query_external_llm(
         '- "sql_template": parameterized SQL template matching intent_template\n'
         '- "params": object of extracted parameter values\n'
         '- "answer": 1-2 sentence summary\n'
+        '- "explanation": plain-English explanation of what the SQL query does for non-technical users\n'
         '- "suggested_chart": {"chart_type": "bar|line|area|pie|scatter", "x_key": str, "y_keys": [str], "title": str}\n\n'
         + schema_context
     )
@@ -286,6 +288,7 @@ async def execute_nlp_query(
                     return NLPQueryResponse(
                         **base.model_dump(),
                         answer=cached.answer or f"Matched cached query (confidence {cached.confidence_score * 100:.1f}%).",
+                        explanation=getattr(cached, "explanation", None),
                         mode="semantic_cache",
                         intent=cached.intent,
                         confidence_score=cached.confidence_score,
@@ -372,6 +375,7 @@ async def execute_nlp_query(
                     parsed.intent,
                     schema_hash=schema_hash,
                     answer=answer_text,
+                    explanation=parsed.explanation,
                     intent_template=parsed.intent_template,
                     sql_template=parsed.sql_template,
                     params=parsed.params,
@@ -381,6 +385,7 @@ async def execute_nlp_query(
                 return NLPQueryResponse(
                     **base.model_dump(),
                     answer=answer_text,
+                    explanation=parsed.explanation,
                     mode="external_llm",
                     intent=parsed.intent,
                     confidence_score=None,
