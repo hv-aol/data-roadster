@@ -134,3 +134,37 @@ class UserResponse(BaseModel):
 class CsvExportRequest(BaseModel):
     sql_query: str = Field(..., min_length=6)
     sql_params: dict[str, Any] | None = None
+
+
+class IpMonthlyMatrixRequest(BaseModel):
+    month_from: str = Field(..., pattern=r"^\d{4}-\d{2}$")
+    month_to: str = Field(..., pattern=r"^\d{4}-\d{2}$")
+
+
+class IpMonthlyMatrixMonth(BaseModel):
+    key: str
+    label: str
+
+
+class IpMonthlyMatrixCell(BaseModel):
+    general_courses: int = 0
+    general_pax: int = 0
+    vacation_courses: int = 0
+    vacation_pax: int = 0
+    combined_courses: int = 0
+    combined_pax: int = 0
+
+
+class IpMonthlyMatrixRow(BaseModel):
+    apex_name: str
+    zone: str = "other"
+    by_month: dict[str, IpMonthlyMatrixCell] = Field(default_factory=dict)
+    total_courses: int = 0
+    total_pax: int = 0
+
+
+class IpMonthlyMatrixResponse(BaseModel):
+    months: list[IpMonthlyMatrixMonth]
+    rows: list[IpMonthlyMatrixRow]
+    grand_total: IpMonthlyMatrixRow
+    sql_query: str

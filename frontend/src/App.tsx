@@ -10,6 +10,7 @@ import {
   MapPin,
   ShieldCheck,
   Sparkles,
+  Table2,
   UserCheck,
   UserX,
   Users,
@@ -18,6 +19,7 @@ import { fetchMe, fetchMeta, fetchOverview, logout } from "./api";
 import { AdminCacheView } from "./components/AdminCacheView";
 import { ApexPerformanceView } from "./components/ApexPerformanceView";
 import { CourseExplorerView } from "./components/CourseExplorerView";
+import { DeskReportsView } from "./components/DeskReportsView";
 import { InactiveTeachersView } from "./components/InactiveTeachersView";
 import { LoginView } from "./components/LoginView";
 import { NlpQueryView } from "./components/NlpQueryView";
@@ -34,6 +36,7 @@ type TabId =
   | "apex_performance"
   | "inactive_teachers"
   | "courses"
+  | "desk_reports"
   | "participants"
   | "nlp"
   | "admin_cache";
@@ -61,6 +64,7 @@ const NAV_ITEMS: { id: TabId; label: string; subtitle: string; icon: typeof BarC
   { id: "apex_performance", label: "Apex Performance", subtitle: "Teachers by Base Apex", icon: MapPin, minRole: "user" },
   { id: "inactive_teachers", label: "Inactive Teachers", subtitle: "Eligible · Not Taught", icon: UserX, minRole: "power_user" },
   { id: "courses", label: "Course Explorer", subtitle: "Apex, District & Desk", icon: BookOpen, minRole: "user" },
+  { id: "desk_reports", label: "Desk Reports", subtitle: "Desk-Specific Matrices", icon: Table2, minRole: "user" },
   { id: "participants", label: "Participant Journey", subtitle: "Course History", icon: Users, minRole: "user" },
   { id: "nlp", label: "Ad-Hoc AI & Graphs", subtitle: "LLM + Semantic Cache", icon: Sparkles, minRole: "user", experimental: true },
   { id: "admin_cache", label: "Semantic Cache", subtitle: "Query Library & Review", icon: DatabaseZap, minRole: "user", experimental: true },
@@ -143,7 +147,11 @@ export function App() {
     );
   }
 
-  const visibleNavItems = NAV_ITEMS.filter((item) => hasMinRole(user.role, item.minRole));
+  const visibleNavItems = NAV_ITEMS.filter(
+    (item) =>
+      hasMinRole(user.role, item.minRole) &&
+      (item.id !== "desk_reports" || user.role === "admin" || user.desk_ids.includes(1))
+  );
   const safeActiveTab = visibleNavItems.some((item) => item.id === activeTab) ? activeTab : "overview";
   const currentNav = visibleNavItems.find((n) => n.id === safeActiveTab) ?? visibleNavItems[0];
 
@@ -275,6 +283,11 @@ export function App() {
           <div className={safeActiveTab === "courses" ? "block" : "hidden"}>
             <CourseExplorerView meta={meta} isActive={safeActiveTab === "courses"} />
           </div>
+          {(user.role === "admin" || user.desk_ids.includes(1)) && (
+            <div className={safeActiveTab === "desk_reports" ? "block" : "hidden"}>
+              <DeskReportsView user={user} isActive={safeActiveTab === "desk_reports"} />
+            </div>
+          )}
           <div className={safeActiveTab === "participants" ? "block" : "hidden"}>
             <ParticipantJourneyView meta={meta} />
           </div>

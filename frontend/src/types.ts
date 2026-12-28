@@ -87,6 +87,35 @@ export interface ApexPerformanceResponse {
   summary: Record<string, string | number | null>;
 }
 
+export interface IpMonthlyMatrixMonth {
+  key: string;
+  label: string;
+}
+
+export interface IpMonthlyMatrixCell {
+  general_courses: number;
+  general_pax: number;
+  vacation_courses: number;
+  vacation_pax: number;
+  combined_courses: number;
+  combined_pax: number;
+}
+
+export interface IpMonthlyMatrixRow {
+  apex_name: string;
+  zone: string;
+  by_month: Record<string, IpMonthlyMatrixCell>;
+  total_courses: number;
+  total_pax: number;
+}
+
+export interface IpMonthlyMatrixResponse {
+  months: IpMonthlyMatrixMonth[];
+  rows: IpMonthlyMatrixRow[];
+  grand_total: IpMonthlyMatrixRow;
+  sql_query: string;
+}
+
 export interface TeacherDetailsResponse {
   personal_details: DataFrameResponse;
   ttc_journey: DataFrameResponse;

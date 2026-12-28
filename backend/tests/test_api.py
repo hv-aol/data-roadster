@@ -631,3 +631,35 @@ def test_template_slot_alignment_preserves_normalized_iso_dates(tmp_path: Path):
         threshold=0.70,
     )
     assert course_id_miss is None
+
+
+def test_ip_monthly_apex_matrix_endpoint():
+    with TestClient(app) as client:
+        _login(client, "ct_analyst", "ct123")
+        res = client.post(
+            "/api/reports/desk/ip-monthly-matrix",
+            json={"month_from": "2026-01", "month_to": "2026-12"},
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert len(body["months"]) == 12
+        assert body["grand_total"]["apex_name"] == "Grand Total"
+        assert body["grand_total"]["total_courses"] >= 0
+        assert body["grand_total"]["total_pax"] >= 0
+        for row in body["rows"]:
+            assert row["total_courses"] == sum(
+                row["by_month"][m["key"]]["combined_courses"] for m in body["months"]
+            )
+            assert row["total_pax"] == sum(
+                row["by_month"][m["key"]]["combined_pax"] for m in body["months"]
+            )
+
+        # HP-only user (desk 22, not Child & Teen desk 1) is forbidden
+        from app.auth import register_user
+        register_user("hp_matrix_user", "hp123", "22", role="user")
+        _login(client, "hp_matrix_user", "hp123")
+        denied = client.post(
+            "/api/reports/desk/ip-monthly-matrix",
+            json={"month_from": "2026-11", "month_to": "2026-12"},
+        )
+        assert denied.status_code == 403

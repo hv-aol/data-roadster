@@ -40,6 +40,11 @@ from ..schemas import (
     ChartSuggestion,
     CsvExportRequest,
     DataFrameResponse,
+    IpMonthlyMatrixCell,
+    IpMonthlyMatrixMonth,
+    IpMonthlyMatrixRequest,
+    IpMonthlyMatrixResponse,
+    IpMonthlyMatrixRow,
     NLPQueryRequest,
     NLPQueryResponse,
     SemanticCacheFlagRequest,
@@ -67,6 +72,7 @@ _META_CACHE: dict[tuple[str, bool, tuple[int, ...]], tuple[float, dict[str, Any]
 _OVERVIEW_CACHE: dict[tuple[str, tuple[int, ...]], tuple[float, dict[str, Any]]] = {}
 _TEACHER_REPORT_CACHE: dict[tuple[Any, ...], tuple[float, TeacherReportResponse]] = {}
 _APEX_REPORT_CACHE: dict[tuple[Any, ...], tuple[float, ApexPerformanceResponse]] = {}
+_DESK_MATRIX_CACHE: dict[tuple[Any, ...], tuple[float, IpMonthlyMatrixResponse]] = {}
 _COURSES_REPORT_CACHE: dict[tuple[Any, ...], tuple[float, DataFrameResponse]] = {}
 _META_TTL_SECONDS = 6 * 60 * 60.0  # 6 hours
 _OVERVIEW_TTL_SECONDS = 900.0
@@ -707,6 +713,167 @@ def get_apex_performance(
         },
     )
     _cache_set(_APEX_REPORT_CACHE, cache_key, resp, _REPORT_TTL_SECONDS)
+    return resp
+
+
+_APEX_ZONE_ORDER: list[tuple[str, str]] = [
+    ("north apex", "north"),
+    ("punjab", "north"),
+    ("uttar pradesh east", "north"),
+    ("himachal pradesh", "north"),
+    ("uttar pradesh west", "north"),
+    ("haryana", "north"),
+    ("jammu kashmir ladakh", "north"),
+    ("uttarakhand", "north"),
+    ("madhya pradesh", "east"),
+    ("west bengal", "east"),
+    ("bihar", "east"),
+    ("odisha", "east"),
+    ("chhattisgarh", "east"),
+    ("jharkhand", "east"),
+    ("tripura", "east"),
+    ("north east apex", "east"),
+    ("maharashtra", "west"),
+    ("gujarat", "west"),
+    ("rajasthan", "west"),
+    ("goa", "west"),
+    ("karnataka", "south"),
+    ("telangana", "south"),
+    ("andhra pradesh", "south"),
+    ("tamil nadu", "south"),
+    ("kerala", "south"),
+]
+_APEX_ZONE_RANK = {name: (idx, zone) for idx, (name, zone) in enumerate(_APEX_ZONE_ORDER)}
+
+
+def _parse_ym(ym: str) -> tuple[int, int]:
+    parts = ym.split("-")
+    yr, mo = int(parts[0]), int(parts[1])
+    if not (1 <= mo <= 12):
+        raise ValueError(f"Invalid month: {ym}")
+    return yr, mo
+
+
+def _build_month_list(month_from: str, month_to: str) -> tuple[list[IpMonthlyMatrixMonth], date, date]:
+    y1, m1 = _parse_ym(month_from)
+    y2, m2 = _parse_ym(month_to)
+    start_date = date(y1, m1, 1)
+    end_exclusive = date(y2 + 1, 1, 1) if m2 == 12 else date(y2, m2 + 1, 1)
+    if start_date >= end_exclusive:
+        raise HTTPException(status_code=400, detail="month_from must be on or before month_to.")
+
+    months: list[IpMonthlyMatrixMonth] = []
+    cur_y, cur_m = y1, m1
+    while (cur_y, cur_m) <= (y2, m2):
+        dt = date(cur_y, cur_m, 1)
+        months.append(IpMonthlyMatrixMonth(key=f"{cur_y:04d}-{cur_m:02d}", label=dt.strftime("%b %y")))
+        if len(months) > 12:
+            raise HTTPException(status_code=400, detail="Month range cannot exceed 12 months.")
+        cur_y, cur_m = (cur_y + 1, 1) if cur_m == 12 else (cur_y, cur_m + 1)
+    return months, start_date, end_exclusive
+
+
+@router.post("/reports/desk/ip-monthly-matrix", response_model=IpMonthlyMatrixResponse)
+def get_ip_monthly_apex_matrix(
+    req: IpMonthlyMatrixRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> IpMonthlyMatrixResponse:
+    if user.role != "admin" and CHILD_TEEN_DESK_ID not in user.desk_ids:
+        raise HTTPException(status_code=403, detail="This report is restricted to Child & Teen desk.")
+
+    try:
+        months, date_from, date_to_exclusive = _build_month_list(req.month_from, req.month_to)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    desk_ids = user.desk_ids
+    cache_key = (get_backend_mode(), tuple(sorted(desk_ids)), req.month_from, req.month_to)
+    cached = _cache_get(_DESK_MATRIX_CACHE, cache_key)
+    if cached is not None:
+        return cached
+
+    sql = (
+        load_query_file("ip_monthly_apex_matrix.sql")
+        .replace("{{GENERAL_IDS}}", sql_string_list(IP_GENERAL_COURSE_IDS))
+        .replace("{{VACATION_IDS}}", sql_string_list(IP_VACATION_COURSE_IDS))
+        .replace("{{COMBINED_IDS}}", sql_string_list(IP_COMBINED_COURSE_IDS))
+    )
+    params = {"date_from": date_from, "date_to_exclusive": date_to_exclusive}
+    df = run_query(sql, params, desk_ids=desk_ids)
+
+    by_apex: dict[str, dict[str, IpMonthlyMatrixCell]] = {}
+    if not df.empty:
+        for rec in df.to_dict(orient="records"):
+            apex = str(rec["apex_name"])
+            m_key = f"{int(rec['yr']):04d}-{int(rec['mo']):02d}"
+            cat = str(rec["category"])
+            courses = int(rec["courses_count"] or 0)
+            pax = int(rec["pax_count"] or 0)
+            apex_map = by_apex.setdefault(apex, {m.key: IpMonthlyMatrixCell() for m in months})
+            if m_key not in apex_map:
+                continue
+            cell = apex_map[m_key]
+            if cat == "general":
+                cell.general_courses += courses
+                cell.general_pax += pax
+            else:
+                cell.vacation_courses += courses
+                cell.vacation_pax += pax
+            cell.combined_courses = cell.general_courses + cell.vacation_courses
+            cell.combined_pax = cell.general_pax + cell.vacation_pax
+
+    def _sort_key(apex: str) -> tuple[int, str]:
+        rank_info = _APEX_ZONE_RANK.get(apex.strip().lower())
+        return (rank_info[0], apex.lower()) if rank_info else (len(_APEX_ZONE_ORDER), apex.lower())
+
+    rows: list[IpMonthlyMatrixRow] = []
+    grand_by_month = {m.key: IpMonthlyMatrixCell() for m in months}
+    grand_courses = 0
+    grand_pax = 0
+
+    for apex in sorted(by_apex.keys(), key=_sort_key):
+        apex_map = by_apex[apex]
+        rank_info = _APEX_ZONE_RANK.get(apex.strip().lower())
+        zone = rank_info[1] if rank_info else "other"
+        row_courses = 0
+        row_pax = 0
+        for m in months:
+            c = apex_map[m.key]
+            row_courses += c.combined_courses
+            row_pax += c.combined_pax
+            g = grand_by_month[m.key]
+            g.general_courses += c.general_courses
+            g.general_pax += c.general_pax
+            g.vacation_courses += c.vacation_courses
+            g.vacation_pax += c.vacation_pax
+            g.combined_courses += c.combined_courses
+            g.combined_pax += c.combined_pax
+        grand_courses += row_courses
+        grand_pax += row_pax
+        rows.append(
+            IpMonthlyMatrixRow(
+                apex_name=apex,
+                zone=zone,
+                by_month=apex_map,
+                total_courses=row_courses,
+                total_pax=row_pax,
+            )
+        )
+
+    grand_total = IpMonthlyMatrixRow(
+        apex_name="Grand Total",
+        zone="total",
+        by_month=grand_by_month,
+        total_courses=grand_courses,
+        total_pax=grand_pax,
+    )
+    resp = IpMonthlyMatrixResponse(
+        months=months,
+        rows=rows,
+        grand_total=grand_total,
+        sql_query=sql,
+    )
+    _cache_set(_DESK_MATRIX_CACHE, cache_key, resp, _REPORT_TTL_SECONDS)
     return resp
 
 
