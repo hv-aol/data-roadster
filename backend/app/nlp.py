@@ -23,6 +23,7 @@ logger = logging.getLogger("roadster.nlp")
 
 MAX_RETRY_COUNT = int(os.environ.get("NLP_MAX_RETRY_COUNT", "4"))
 SEMANTIC_CACHE_THRESHOLD = float(os.environ.get("NLP_CACHE_THRESHOLD", "0.90"))
+NLP_TOP_N_EXAMPLES = int(os.environ.get("NLP_TOP_N_EXAMPLES", "2"))
 
 ALLOWED_NLP_TABLES: set[str] = {
     "v_llm_secure_event_summary",
@@ -55,6 +56,9 @@ class NoopSemanticCache:
 
     def lookup(self, question: str, **kwargs: Any) -> SemanticMatch | None:
         return None
+
+    def lookup_top_n(self, question: str, **kwargs: Any) -> list[SemanticMatch]:
+        return []
 
     def store(self, question: str, sql: str, intent: str, **kwargs: Any) -> int | None:
         return None
@@ -139,6 +143,23 @@ def _infer_chart_from_df(columns: list[str], column_types: dict[str, str], title
         y_keys=num_cols[:2],
         title=title,
     )
+
+
+def _format_llm_prompt_with_examples(question: str, examples: list[SemanticMatch]) -> str:
+    """Attach top-N cached (utterance, SQL, explanation) examples before the user question."""
+    if not examples:
+        return question
+    lines = ["Examples:"]
+    for idx, ex in enumerate(examples, start=1):
+        utterance = ex.sample_question or ex.normalized_intent or ""
+        lines.append(f"Example {idx}:")
+        lines.append(f"Utterance: {utterance}")
+        lines.append(f"SQL: {ex.sql}")
+        if ex.explanation:
+            lines.append(f"Explanation: {ex.explanation}")
+    lines.append("")
+    lines.append(f"User Question: {question}")
+    return "\n".join(lines)
 
 
 async def _query_external_llm(
@@ -268,7 +289,11 @@ async def execute_nlp_query(
     ):
         cache.mark_stale_if_schema_changed(schema_hash)
 
-    if not force_refresh:
+    effective_endpoint = (llm_endpoint or os.environ.get("LLM_API_URL") or "").strip()
+    effective_key = llm_api_key or os.environ.get("LLM_API_KEY")
+    effective_model = llm_model or os.environ.get("LLM_MODEL")
+
+    if not effective_endpoint and not force_refresh:
         try:
             cached = cache.lookup(question, schema_hash=schema_hash, threshold=SEMANTIC_CACHE_THRESHOLD)
         except TypeError:
@@ -316,10 +341,6 @@ async def execute_nlp_query(
                         if getattr(cached, "cache_id", None) is not None and hasattr(cache, "set_status"):
                             cache.set_status(cached.cache_id, "invalid")
 
-    effective_endpoint = (llm_endpoint or os.environ.get("LLM_API_URL") or "").strip()
-    effective_key = llm_api_key or os.environ.get("LLM_API_KEY")
-    effective_model = llm_model or os.environ.get("LLM_MODEL")
-
     if effective_endpoint:
         if hasattr(cache, "is_in_domain"):
             in_domain, domain_sim = cache.is_in_domain(question)
@@ -329,7 +350,18 @@ async def execute_nlp_query(
                     "teachers, participants, desks, or apexes."
                 )
 
-        prompt = question
+        examples: list[SemanticMatch] = []
+        if hasattr(cache, "lookup_top_n") and NLP_TOP_N_EXAMPLES > 0:
+            try:
+                examples = cache.lookup_top_n(
+                    question,
+                    schema_hash=schema_hash,
+                    top_n=NLP_TOP_N_EXAMPLES,
+                )
+            except TypeError:
+                examples = cache.lookup_top_n(question)
+
+        prompt = _format_llm_prompt_with_examples(question, examples)
         last_error: Exception | None = None
         for attempt in range(MAX_RETRY_COUNT):
             raw_sql = ""
@@ -382,13 +414,14 @@ async def execute_nlp_query(
                     created_by=user_name,
                     status="active" if user_name == "admin" else "pending_review",
                 )
+                top_confidence = examples[0].confidence_score if examples else None
                 return NLPQueryResponse(
                     **base.model_dump(),
                     answer=answer_text,
                     explanation=parsed.explanation,
                     mode="external_llm",
                     intent=parsed.intent,
-                    confidence_score=None,
+                    confidence_score=top_confidence,
                     cache_hit=False,
                     cache_id=cache_id,
                     retries_used=attempt,

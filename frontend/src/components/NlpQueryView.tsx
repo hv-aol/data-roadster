@@ -220,9 +220,21 @@ export function NlpQueryView({ llmConfig, onUpdateLlmConfig }: NlpQueryViewProps
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-medium text-slate-800">{result.answer}</p>
               <div className="flex flex-wrap items-center gap-1.5">
-                {result.confidence_score !== null && result.confidence_score !== undefined && (
-                  <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-200 tabular-nums">
-                    Confidence {(result.confidence_score * 100).toFixed(0)}%
+                {result.confidence_score !== null && result.confidence_score !== undefined ? (
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ring-1 tabular-nums ${
+                      result.confidence_score >= 0.9
+                        ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
+                        : "bg-amber-50 text-amber-800 ring-amber-200"
+                    }`}
+                  >
+                    {result.confidence_score >= 0.9 ? "High Confidence" : "Low Confidence"} ·{" "}
+                    {(result.confidence_score * 100).toFixed(0)}%
+                    {result.confidence_score < 0.9 ? " · Verify Result" : ""}
+                  </span>
+                ) : (
+                  <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-amber-200">
+                    Unqualified Confidence · Verify Result
                   </span>
                 )}
                 {result.retries_used !== undefined && result.retries_used > 0 && (

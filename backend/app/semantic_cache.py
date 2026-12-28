@@ -61,6 +61,7 @@ class SemanticMatch:
     explanation: str | None = None
     cache_id: int | None = None
     normalized_intent: str | None = None
+    sample_question: str | None = None
 
 
 def compute_schema_hash(schema_context: str) -> str:
@@ -82,9 +83,46 @@ _MONTH_MAP: dict[str, int] = {
     "dec": 12, "december": 12,
 }
 _MONTH_YEAR_RE = re.compile(
-    r"\b(" + "|".join(_MONTH_MAP.keys()) + r")\s+(20\d{2})\b",
+    r"\b(" + "|".join(_MONTH_MAP.keys()) + r")(?:\s+|,\s*|-)(?:(20\d{2})|'?([23]\d))\b",
     re.IGNORECASE,
 )
+_DAY_MONTH_YEAR_RE = re.compile(
+    r"\b(\d{1,2})(?:\s+|-)(" + "|".join(_MONTH_MAP.keys()) + r")(?:\s+|,\s*|-)(?:(20\d{2})|'?([23]\d))\b",
+    re.IGNORECASE,
+)
+_MONTH_DAY_YEAR_RE = re.compile(
+    r"\b(" + "|".join(_MONTH_MAP.keys()) + r")\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*,\s*|\s+)(?:(20\d{2})|'?([23]\d))\b",
+    re.IGNORECASE,
+)
+
+
+def _parse_year_token(full_yr: str | None, short_yr: str | None) -> int:
+    return int(full_yr) if full_yr else 2000 + int(short_yr or 0)
+
+
+def _coerce_date_slot(val: str, *, is_end: bool = False) -> str | None:
+    """Parse common date / month-year strings into YYYY-MM-DD, or return None if invalid."""
+    cleaned = val.strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", cleaned):
+        return cleaned
+    m_dmy = _DAY_MONTH_YEAR_RE.fullmatch(cleaned)
+    if m_dmy:
+        day, month, yr = int(m_dmy.group(1)), _MONTH_MAP[m_dmy.group(2).lower()], _parse_year_token(m_dmy.group(3), m_dmy.group(4))
+        last_day = calendar.monthrange(yr, month)[1]
+        if 1 <= day <= last_day:
+            return f"{yr:04d}-{month:02d}-{day:02d}"
+    m_mdy = _MONTH_DAY_YEAR_RE.fullmatch(cleaned)
+    if m_mdy:
+        month, day, yr = _MONTH_MAP[m_mdy.group(1).lower()], int(m_mdy.group(2)), _parse_year_token(m_mdy.group(3), m_mdy.group(4))
+        last_day = calendar.monthrange(yr, month)[1]
+        if 1 <= day <= last_day:
+            return f"{yr:04d}-{month:02d}-{day:02d}"
+    m_my = _MONTH_YEAR_RE.fullmatch(cleaned)
+    if m_my:
+        month, yr = _MONTH_MAP[m_my.group(1).lower()], _parse_year_token(m_my.group(2), m_my.group(3))
+        day = calendar.monthrange(yr, month)[1] if is_end else 1
+        return f"{yr:04d}-{month:02d}-{day:02d}"
+    return None
 
 
 _NON_CITY_WORDS = {
@@ -102,6 +140,10 @@ _KNOWN_STATES: tuple[str, ...] = (
     "haryana", "jharkhand", "karnataka", "kerala", "ladakh", "lakshadweep", "maharashtra",
     "manipur", "meghalaya", "mizoram", "nagaland", "odisha", "puducherry", "punjab",
     "rajasthan", "sikkim", "telangana", "tripura", "uttarakhand",
+)
+_APEX_RE = re.compile(
+    r"\b((?!in\b|on\b|for\b|from\b|during\b|between\b|with\b|by\b|and\b|or\b|of\b|the\b|at\b)[A-Za-z]+(?:\s+(?!in\b|on\b|for\b|from\b|during\b|between\b|with\b|by\b|and\b|or\b|of\b|the\b|at\b)[A-Za-z]+)?)\s+apex\b",
+    re.IGNORECASE,
 )
 _KNOWN_STATE_RE = re.compile(
     r"\b(" + "|".join(re.escape(s) for s in sorted(_KNOWN_STATES, key=len, reverse=True)) + r")\b",
@@ -158,6 +200,24 @@ def normalize_question(question: str) -> tuple[str, dict[str, Any]]:
         flags=re.IGNORECASE,
     )
 
+    # Normalize explicit DD Month YYYY / Month DD, YYYY into YYYY-MM-DD before slot extraction
+    def _replace_dmy(match: re.Match[str]) -> str:
+        day = int(match.group(1))
+        month = _MONTH_MAP[match.group(2).lower()]
+        yr = _parse_year_token(match.group(3), match.group(4))
+        last_day = calendar.monthrange(yr, month)[1]
+        return f"{yr:04d}-{month:02d}-{day:02d}" if 1 <= day <= last_day else match.group(0)
+
+    def _replace_mdy(match: re.Match[str]) -> str:
+        month = _MONTH_MAP[match.group(1).lower()]
+        day = int(match.group(2))
+        yr = _parse_year_token(match.group(3), match.group(4))
+        last_day = calendar.monthrange(yr, month)[1]
+        return f"{yr:04d}-{month:02d}-{day:02d}" if 1 <= day <= last_day else match.group(0)
+
+    normalized = _DAY_MONTH_YEAR_RE.sub(_replace_dmy, normalized)
+    normalized = _MONTH_DAY_YEAR_RE.sub(_replace_mdy, normalized)
+
     date_matches = re.findall(r"\b(\d{4}-\d{2}-\d{2})\b", normalized)
     if len(date_matches) >= 2:
         params["date_from"] = date_matches[0]
@@ -170,8 +230,10 @@ def normalize_question(question: str) -> tuple[str, dict[str, Any]]:
     else:
         my_matches = list(_MONTH_YEAR_RE.finditer(normalized))
         if len(my_matches) >= 2:
-            m1, y1 = _MONTH_MAP[my_matches[0].group(1).lower()], int(my_matches[0].group(2))
-            m2, y2 = _MONTH_MAP[my_matches[1].group(1).lower()], int(my_matches[1].group(2))
+            m1 = _MONTH_MAP[my_matches[0].group(1).lower()]
+            y1 = _parse_year_token(my_matches[0].group(2), my_matches[0].group(3))
+            m2 = _MONTH_MAP[my_matches[1].group(1).lower()]
+            y2 = _parse_year_token(my_matches[1].group(2), my_matches[1].group(3))
             last_day2 = calendar.monthrange(y2, m2)[1]
             params["year"] = y1
             params["month"] = m1
@@ -182,7 +244,7 @@ def normalize_question(question: str) -> tuple[str, dict[str, Any]]:
         elif len(my_matches) == 1:
             my_match = my_matches[0]
             month_num = _MONTH_MAP[my_match.group(1).lower()]
-            year_num = int(my_match.group(2))
+            year_num = _parse_year_token(my_match.group(2), my_match.group(3))
             last_day = calendar.monthrange(year_num, month_num)[1]
             params["year"] = year_num
             params["month"] = month_num
@@ -197,6 +259,20 @@ def normalize_question(question: str) -> tuple[str, dict[str, Any]]:
                 params["date_from"] = f"{year:04d}-01-01"
                 params["date_to"] = f"{year:04d}-12-31"
                 normalized = normalized.replace(year_match.group(1), "{{year}}", 1)
+
+    def _replace_apex(match: re.Match[str]) -> str:
+        prefix = match.group(1).strip()
+        if prefix.lower() in _NON_CITY_WORDS:
+            return match.group(0)
+        if prefix.lower() == "ashram":
+            params["apex_name"] = "Ashram Apex"
+        else:
+            params["apex_name"] = prefix.title()
+            if prefix.lower() in _KNOWN_STATES:
+                params["state"] = prefix.title()
+        return "{{apex_name}}"
+
+    normalized = _APEX_RE.sub(_replace_apex, normalized, count=1)
 
     def _replace_known_state(match: re.Match[str]) -> str:
         params["state"] = match.group(1).strip().title()
@@ -240,6 +316,10 @@ def parameterize_sql(sql: str, params: dict[str, Any]) -> str:
         if id_slot in params:
             val_re = re.escape(str(params[id_slot]))
             templated = re.sub(rf"'{val_re}'", f"{{{{{id_slot}}}}}", templated, flags=re.IGNORECASE)
+    if "apex_name" in params:
+        apex_val = re.escape(str(params["apex_name"]))
+        templated = re.sub(rf"'{apex_val}\s+Apex'", "{{apex_name}}", templated, flags=re.IGNORECASE)
+        templated = re.sub(rf"'{apex_val}'", "{{apex_name}}", templated, flags=re.IGNORECASE)
     if "state" in params:
         st = re.escape(str(params["state"]))
         templated = re.sub(rf"'{st}\s+Apex'", "{{state}} || ' Apex'", templated, flags=re.IGNORECASE)
@@ -444,7 +524,15 @@ def _extract_slots_from_template(question: str, cached_intent: str) -> dict[str,
         val = v.strip()
         if not val:
             return None
-        extracted[k] = int(val) if val.isdigit() and k in ("limit", "year", "month") else val
+        if k in ("date_from", "date_to"):
+            coerced = _coerce_date_slot(val, is_end=(k == "date_to"))
+            if coerced is None:
+                return None
+            extracted[k] = coerced
+        elif val.isdigit() and k in ("limit", "year", "month"):
+            extracted[k] = int(val)
+        else:
+            extracted[k] = val
     return extracted
 
 
@@ -606,9 +694,12 @@ def _cache_match_covers_question(
 
     # Reject if cached_intent requires {{slot}} placeholders that were not extracted
     required_slots = set(re.findall(r"\{\{([a-z0-9_]+)\}\}", cached_intent))
+    new_slots = set(re.findall(r"\{\{([a-z0-9_]+)\}\}", new_intent))
+    for s in new_slots & {"program_id", "course_id", "teacher_code", "employment_type", "limit"}:
+        if s not in required_slots and f"{{{{{s}}}}}" not in sql_lower:
+            return False
     if required_slots:
         if extracted_params is None:
-            new_slots = set(re.findall(r"\{\{([a-z0-9_]+)\}\}", new_intent))
             if not required_slots.issubset(new_slots):
                 return False
         else:
@@ -718,6 +809,63 @@ class SQLiteSemanticCache:
             conn.commit()
             return int(cur.rowcount or 0)
 
+    def _load_active_rows(self, schema_hash: str | None = None) -> list[sqlite3.Row]:
+        with self._connect() as conn:
+            if schema_hash:
+                return conn.execute(
+                    "SELECT * FROM semantic_cache WHERE status = 'active' AND schema_hash = ?",
+                    (schema_hash,),
+                ).fetchall()
+            return conn.execute("SELECT * FROM semantic_cache WHERE status = 'active'").fetchall()
+
+    def _score_and_filter_rows(
+        self,
+        question: str,
+        normalized_intent: str,
+        extracted_params: dict[str, Any],
+        rows: list[sqlite3.Row],
+        *,
+        min_score: float = 0.0,
+    ) -> list[tuple[sqlite3.Row, float, dict[str, Any]]]:
+        """Score active cache entries and return those passing _cache_match_covers_question in descending order."""
+        q_vec = self._embed_one(normalized_intent)
+        vectors = []
+        valid_rows = []
+        for row in rows:
+            vec = np.frombuffer(row["embedding"], dtype=np.float32)
+            if vec.shape == q_vec.shape:
+                vectors.append(vec)
+                valid_rows.append(row)
+
+        if not valid_rows:
+            return []
+
+        matrix = np.vstack(vectors)
+        scores = matrix @ q_vec
+        sorted_indices = np.argsort(scores)[::-1]
+
+        covered: list[tuple[sqlite3.Row, float, dict[str, Any]]] = []
+        for idx in sorted_indices:
+            score = float(scores[int(idx)])
+            if score < min_score:
+                break
+            row = valid_rows[int(idx)]
+            aligned = _extract_slots_from_template(question, row["normalized_intent"])
+            merged_extracted = {**(aligned or {}), **extracted_params}
+            if aligned is None:
+                merged_extracted.update(
+                    _extract_missing_id_slots(question, row["normalized_intent"], merged_extracted)
+                )
+            if _cache_match_covers_question(
+                normalized_intent,
+                row["normalized_intent"],
+                row["sql_template"],
+                merged_extracted,
+            ):
+                covered.append((row, score, merged_extracted))
+
+        return covered
+
     def lookup(
         self,
         question: str,
@@ -726,15 +874,7 @@ class SQLiteSemanticCache:
         threshold: float = 0.90,
     ) -> SemanticMatch | None:
         normalized_intent, extracted_params = normalize_question(question)
-        with self._connect() as conn:
-            if schema_hash:
-                rows = conn.execute(
-                    "SELECT * FROM semantic_cache WHERE status = 'active' AND schema_hash = ?",
-                    (schema_hash,),
-                ).fetchall()
-            else:
-                rows = conn.execute("SELECT * FROM semantic_cache WHERE status = 'active'").fetchall()
-
+        rows = self._load_active_rows(schema_hash)
         if not rows:
             return None
 
@@ -748,8 +888,43 @@ class SQLiteSemanticCache:
             if "{{" in row["normalized_intent"]:
                 aligned = _extract_slots_from_template(question, row["normalized_intent"])
                 if aligned is not None:
-                    merged = {**extracted_params, **aligned}
-                    return self._record_hit(row, 1.0, merged)
+                    merged = {**aligned, **extracted_params}
+                    if _cache_match_covers_question(
+                        normalized_intent,
+                        row["normalized_intent"],
+                        row["sql_template"],
+                        merged,
+                    ):
+                        return self._record_hit(row, 1.0, merged)
+
+        covered = self._score_and_filter_rows(
+            question,
+            normalized_intent,
+            extracted_params,
+            rows,
+            min_score=threshold,
+        )
+        if not covered:
+            return None
+
+        best_row, best_score, merged_extracted = covered[0]
+        return self._record_hit(best_row, best_score, merged_extracted)
+
+    def lookup_top_n(
+        self,
+        question: str,
+        *,
+        schema_hash: str | None = None,
+        top_n: int = 2,
+        min_score: float = 0.50,
+    ) -> list[SemanticMatch]:
+        """Return up to top_n active cache entries ranked by embedding similarity, without recording hits."""
+        if top_n <= 0:
+            return []
+        normalized_intent, _ = normalize_question(question)
+        rows = self._load_active_rows(schema_hash)
+        if not rows:
+            return []
 
         q_vec = self._embed_one(normalized_intent)
         vectors = []
@@ -761,31 +936,35 @@ class SQLiteSemanticCache:
                 valid_rows.append(row)
 
         if not valid_rows:
-            return None
+            return []
 
         matrix = np.vstack(vectors)
         scores = matrix @ q_vec
-        best_idx = int(np.argmax(scores))
-        best_score = float(scores[best_idx])
-        if best_score < threshold:
-            return None
+        sorted_indices = np.argsort(scores)[::-1]
 
-        best_row = valid_rows[best_idx]
-        aligned = _extract_slots_from_template(question, best_row["normalized_intent"])
-        merged_extracted = {**extracted_params, **(aligned or {})}
-        if aligned is None:
-            merged_extracted.update(
-                _extract_missing_id_slots(question, best_row["normalized_intent"], merged_extracted)
+        results: list[SemanticMatch] = []
+        for idx in sorted_indices:
+            score = float(scores[int(idx)])
+            if score < min_score:
+                break
+            row = valid_rows[int(idx)]
+            saved_params = json.loads(row["params_json"] or "{}")
+            example_sql = bind_sql_template(row["sql_template"], saved_params)
+            results.append(
+                SemanticMatch(
+                    sql=example_sql,
+                    confidence_score=round(score, 4),
+                    intent=row["intent_label"],
+                    answer=row["answer_template"],
+                    explanation=row["explanation"] if "explanation" in row.keys() else None,
+                    cache_id=int(row["id"]),
+                    normalized_intent=row["normalized_intent"],
+                    sample_question=row["sample_question"],
+                )
             )
-        if not _cache_match_covers_question(
-            normalized_intent,
-            best_row["normalized_intent"],
-            best_row["sql_template"],
-            merged_extracted,
-        ):
-            return None
-
-        return self._record_hit(best_row, best_score, merged_extracted)
+            if len(results) >= top_n:
+                break
+        return results
 
     def _record_hit(self, row: sqlite3.Row, score: float, extracted_params: dict[str, Any]) -> SemanticMatch:
         now = datetime.now(timezone.utc).isoformat()
@@ -825,13 +1004,19 @@ class SQLiteSemanticCache:
         status: str = "active",
     ) -> int:
         norm_intent, extracted_params = normalize_question(question)
-        final_intent = (intent_template or norm_intent).strip().lower()
+        final_intent = norm_intent.strip().lower()
         merged_params = {**extracted_params, **(params or {})}
         raw_template = parameterize_sql(sql_template or sql, merged_params)
         if "{{" not in raw_template:
             raw_template, final_intent, merged_params = ast_parameterize_sql_and_intent(
                 question, raw_template, final_intent, merged_params
             )
+        else:
+            # Parameterize any remaining equality literals (e.g. {{course_name}}) into final_intent
+            _, final_intent, merged_params = ast_parameterize_sql_and_intent(
+                question, sql, final_intent, merged_params
+            )
+            raw_template = parameterize_sql(raw_template, merged_params)
         final_sql = canonicalize_sql(raw_template)
         vec = self._embed_one(final_intent).astype(np.float32).tobytes()
         now = datetime.now(timezone.utc).isoformat()
