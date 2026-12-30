@@ -51,6 +51,13 @@ export function fetchMe(): Promise<UserSession> {
   return requestJson<UserSession>("/api/auth/me");
 }
 
+export function changePassword(current_password: string, new_password: string): Promise<{ status: string }> {
+  return requestJson<{ status: string }>("/api/auth/change-password", {
+    method: "POST",
+    body: JSON.stringify({ current_password, new_password }),
+  });
+}
+
 export function fetchMeta(): Promise<MetaResponse> {
   return requestJson<MetaResponse>("/api/meta");
 }
@@ -188,6 +195,16 @@ export function fetchParticipantJourney(idOrEmail: string): Promise<ParticipantJ
     });
   IN_FLIGHT.set(key, req);
   return req;
+}
+
+export function searchTeachers(
+  query: string,
+  limit = 20
+): Promise<import("./types").TeacherSearchResponse> {
+  const trimmed = query.trim();
+  return requestJson<import("./types").TeacherSearchResponse>(
+    `/api/reports/teachers/search?q=${encodeURIComponent(trimmed)}&limit=${limit}`
+  );
 }
 
 export function fetchTeacherDetails(

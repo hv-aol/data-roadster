@@ -53,6 +53,8 @@ from ..schemas import (
     TeacherDetailsResponse,
     TeacherInactiveRequest,
     TeacherInactiveResponse,
+    TeacherSearchItem,
+    TeacherSearchResponse,
     TeacherReportRequest,
     TeacherReportResponse,
 )
@@ -660,12 +662,14 @@ def get_apex_performance(
     if cached is not None:
         return cached
 
-    where_clauses: list[str] = ["1=1"]
-    params: dict[str, Any] = {}
+    elig_desk_sql, elig_desk_params = _desk_filter_sql(desk_ids)
+    elig_where_clauses: list[str] = [f"e.{elig_desk_sql}"]
+    taught_where_clauses: list[str] = ["1=1"]
+    params: dict[str, Any] = dict(elig_desk_params)
 
     if req.apex_name and req.apex_name.strip():
         apex_clean = req.apex_name.strip()
-        where_clauses.append("LOWER(COALESCE(vt.teacher_apex, '')) LIKE LOWER(:apex_name)")
+        elig_where_clauses.append("LOWER(COALESCE(e.teacher_apex, '')) LIKE LOWER(:apex_name)")
         params["apex_name"] = f"%{apex_clean.removesuffix(' Apex').removesuffix(' apex').strip()}%"
 
     if cleaned_cids:
@@ -674,20 +678,28 @@ def get_apex_performance(
             key = f"cid_{idx}"
             cid_placeholders.append(f":{key}")
             params[key] = cid
-        where_clauses.append(f"v.course_type::text IN ({', '.join(cid_placeholders)})")
+        cid_in = ", ".join(cid_placeholders)
+        elig_where_clauses.append(f"e.course_type_id IN ({cid_in})")
+        taught_where_clauses.append(f"v.course_type::text IN ({cid_in})")
 
     if req.date_from:
-        where_clauses.append("v.event_start_date >= :date_from")
+        taught_where_clauses.append("v.event_start_date >= :date_from")
         params["date_from"] = req.date_from
 
     if req.date_to:
-        where_clauses.append("v.event_start_date < :date_to_exclusive")
+        taught_where_clauses.append("v.event_start_date < :date_to_exclusive")
         params["date_to_exclusive"] = req.date_to + timedelta(days=1)
 
-    sql = load_query_file("apex_performance.sql").replace("{{WHERE_CLAUSE}}", " AND ".join(where_clauses))
+    sql = (
+        load_query_file("apex_performance.sql")
+        .replace("{{ELIGIBILITY_WHERE_CLAUSE}}", " AND ".join(elig_where_clauses))
+        .replace("{{TAUGHT_WHERE_CLAUSE}}", " AND ".join(taught_where_clauses))
+    )
     df = run_query(sql, params, desk_ids=desk_ids)
 
     teachers_matched = int(df["teacher_code"].nunique()) if not df.empty else 0
+    zero_course_teachers = int(df.loc[df["courses_taught"] == 0, "teacher_code"].nunique()) if not df.empty else 0
+    non_zero_course_teachers = int(df.loc[df["courses_taught"] > 0, "teacher_code"].nunique()) if not df.empty else 0
     total_courses = int(df["courses_taught"].sum()) if not df.empty else 0
     total_participants = int(df["total_participants"].sum()) if not df.empty else 0
     avg_per_course = round(total_participants / total_courses, 1) if total_courses > 0 else 0.0
@@ -707,6 +719,8 @@ def get_apex_performance(
         teachers=teachers_resp,
         summary={
             "teachers_matched": teachers_matched,
+            "zero_course_teachers": zero_course_teachers,
+            "non_zero_course_teachers": non_zero_course_teachers,
             "total_courses_taught": total_courses,
             "total_participants_attended": total_participants,
             "avg_per_course": avg_per_course,
@@ -875,6 +889,37 @@ def get_ip_monthly_apex_matrix(
     )
     _cache_set(_DESK_MATRIX_CACHE, cache_key, resp, _REPORT_TTL_SECONDS)
     return resp
+
+
+@router.get("/reports/teachers/search", response_model=TeacherSearchResponse)
+def search_teachers(
+    q: str = Query(..., min_length=1, max_length=100),
+    limit: int = Query(default=20, ge=1, le=50),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> TeacherSearchResponse:
+    term = q.strip()
+    if not term:
+        return TeacherSearchResponse(items=[])
+    sql = load_query_file("teacher_search.sql")
+    params = {
+        "exact_q": term,
+        "prefix_q": f"{term}%",
+        "contains_q": f"%{term}%",
+        "limit": limit,
+    }
+    df = run_query(sql, params, desk_ids=user.desk_ids)
+    items = [
+        TeacherSearchItem(
+            teacher_code=str(r["teacher_code"]),
+            teacher_name=str(r.get("teacher_name") or ""),
+            teacher_apex=r.get("teacher_apex"),
+            teacher_state=r.get("teacher_state"),
+            employment_type=r.get("employment_type"),
+            teacher_status=r.get("teacher_status"),
+        )
+        for r in df.to_dict(orient="records")
+    ]
+    return TeacherSearchResponse(items=items)
 
 
 @router.get("/reports/teachers/{teacher_code}/details", response_model=TeacherDetailsResponse)

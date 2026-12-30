@@ -6,6 +6,7 @@ import {
   Database,
   DatabaseZap,
   GraduationCap,
+  KeyRound,
   LogOut,
   MapPin,
   ShieldCheck,
@@ -15,7 +16,7 @@ import {
   UserX,
   Users,
 } from "lucide-react";
-import { fetchMe, fetchMeta, fetchOverview, logout } from "./api";
+import { changePassword, fetchMe, fetchMeta, fetchOverview, logout } from "./api";
 import { AdminCacheView } from "./components/AdminCacheView";
 import { ApexPerformanceView } from "./components/ApexPerformanceView";
 import { CourseExplorerView } from "./components/CourseExplorerView";
@@ -78,6 +79,13 @@ export function App() {
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [showPwdModal, setShowPwdModal] = useState(false);
+  const [currentPwd, setCurrentPwd] = useState("");
+  const [newPwd, setNewPwd] = useState("");
+  const [confirmPwd, setConfirmPwd] = useState("");
+  const [pwdLoading, setPwdLoading] = useState(false);
+  const [pwdError, setPwdError] = useState<string | null>(null);
+  const [pwdSuccess, setPwdSuccess] = useState<string | null>(null);
   const [llmConfig, setLlmConfig] = useState<LlmConfig>({
     endpoint: "",
     apiKey: "",
@@ -126,6 +134,32 @@ export function App() {
     setUser(null);
     setMeta(null);
     setOverview(null);
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwdError(null);
+    setPwdSuccess(null);
+    if (newPwd.length < 6) {
+      setPwdError("New password must be at least 6 characters.");
+      return;
+    }
+    if (newPwd !== confirmPwd) {
+      setPwdError("New password and confirmation do not match.");
+      return;
+    }
+    setPwdLoading(true);
+    try {
+      await changePassword(currentPwd, newPwd);
+      setPwdSuccess("Password updated successfully.");
+      setCurrentPwd("");
+      setNewPwd("");
+      setConfirmPwd("");
+    } catch (err) {
+      setPwdError(err instanceof Error ? err.message : "Failed to update password.");
+    } finally {
+      setPwdLoading(false);
+    }
   };
 
   if (!authChecked) {
@@ -212,14 +246,28 @@ export function App() {
                   {ROLE_LABELS[user.role ?? "user"]}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => void handleLogout()}
-                title="Sign out"
-                className="rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPwdError(null);
+                    setPwdSuccess(null);
+                    setShowPwdModal(true);
+                  }}
+                  title="Change password"
+                  className="rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleLogout()}
+                  title="Sign out"
+                  className="rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
             <p className="mt-1 text-[11px] text-slate-500">
               Assigned Desk IDs: <span className="font-semibold text-slate-700">{user.desk_ids.join(", ")}</span>
@@ -299,6 +347,75 @@ export function App() {
           </div>
         </div>
       </main>
+
+      {showPwdModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
+            <h3 className="text-sm font-bold text-slate-900">Change Password</h3>
+            <p className="mt-0.5 text-[11px] text-slate-500">Signed in as {user.user_name}</p>
+            <form onSubmit={(e) => void handleChangePassword(e)} className="mt-4 space-y-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600">Current Password</label>
+                <input
+                  type="password"
+                  required
+                  value={currentPwd}
+                  onChange={(e) => setCurrentPwd(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600">New Password (min 6 chars)</label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={newPwd}
+                  onChange={(e) => setNewPwd(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600">Confirm New Password</label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={confirmPwd}
+                  onChange={(e) => setConfirmPwd(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+              {pwdError && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-700">
+                  {pwdError}
+                </div>
+              )}
+              {pwdSuccess && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-700">
+                  {pwdSuccess}
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowPwdModal(false)}
+                  className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={pwdLoading}
+                  className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {pwdLoading ? "Updating..." : "Update Password"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -106,10 +106,19 @@ def test_teacher_performance_and_csv_export():
         )
         assert csv_res.status_code == 200
 
-        # Verify Teacher Details + TTC journey endpoint
+        # Verify Teacher Search (by code and name) + Teacher Details + TTC journey endpoint
         det = client.get("/api/reports/teachers/TCH-101/details")
         assert det.status_code == 200
         det_data = det.json()
+        teacher_name = det_data["personal_details"]["rows"][0]["teacher_name"]
+
+        search_by_name = client.get("/api/reports/teachers/search", params={"q": str(teacher_name)[:4]})
+        assert search_by_name.status_code == 200
+        assert any(item["teacher_code"] == "TCH-101" for item in search_by_name.json()["items"])
+
+        search_by_code = client.get("/api/reports/teachers/search", params={"q": "TCH-101"})
+        assert search_by_code.status_code == 200
+        assert search_by_code.json()["items"][0]["teacher_code"] == "TCH-101"
         assert det_data["personal_details"]["row_count"] == 1
         assert "teacher_email" in det_data["personal_details"]["columns"]
         assert "teacher_age" in det_data["personal_details"]["columns"]
@@ -144,9 +153,35 @@ def test_teacher_performance_and_csv_export():
         )
         assert apex_res.status_code == 200
         adata = apex_res.json()
-        assert "base_apex" in adata["teachers"]["columns"]
-        assert "courses_taught" in adata["teachers"]["columns"]
-        assert "total_participants" in adata["teachers"]["columns"]
+        for col in [
+            "teacher_name",
+            "base_apex",
+            "dob",
+            "phone",
+            "email",
+            "teacher_since",
+            "courses_taught",
+            "total_participants",
+        ]:
+            assert col in adata["teachers"]["columns"]
+
+        # Future date window should still return all eligible teachers with 0 courses taught
+        apex_zero_res = client.post(
+            "/api/reports/apex",
+            json={
+                "apex_name": "India Apex",
+                "course_type_ids": [first_cid],
+                "date_from": "2099-01-01",
+                "date_to": "2099-12-31",
+            },
+        )
+        assert apex_zero_res.status_code == 200
+        azdata = apex_zero_res.json()
+        assert azdata["teachers"]["row_count"] > 0
+        assert all(r["courses_taught"] == 0 for r in azdata["teachers"]["rows"])
+        assert all(r["total_participants"] == 0 for r in azdata["teachers"]["rows"])
+        assert azdata["summary"]["zero_course_teachers"] == azdata["teachers"]["row_count"]
+        assert azdata["summary"]["non_zero_course_teachers"] == 0
 
 
 def test_courses_filter_bucket():
@@ -663,3 +698,33 @@ def test_ip_monthly_apex_matrix_endpoint():
             json={"month_from": "2026-11", "month_to": "2026-12"},
         )
         assert denied.status_code == 403
+
+
+def test_change_password_utility():
+    from app.auth import register_user
+
+    register_user("pwd_test_user", "oldpass123", "1", role="user")
+    with TestClient(app) as client:
+        _login(client, "pwd_test_user", "oldpass123")
+
+        bad = client.post(
+            "/api/auth/change-password",
+            json={"current_password": "wrong", "new_password": "newpass123"},
+        )
+        assert bad.status_code == 400
+
+        same = client.post(
+            "/api/auth/change-password",
+            json={"current_password": "oldpass123", "new_password": "oldpass123"},
+        )
+        assert same.status_code == 400
+
+        ok = client.post(
+            "/api/auth/change-password",
+            json={"current_password": "oldpass123", "new_password": "newpass123"},
+        )
+        assert ok.status_code == 200
+        assert ok.json()["status"] == "password_updated"
+
+        assert client.post("/api/auth/login", json={"username": "pwd_test_user", "password": "oldpass123"}).status_code == 401
+        _login(client, "pwd_test_user", "newpass123")

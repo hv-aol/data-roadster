@@ -66,6 +66,19 @@ class TeacherDetailsResponse(BaseModel):
     ttc_journey: DataFrameResponse
 
 
+class TeacherSearchItem(BaseModel):
+    teacher_code: str
+    teacher_name: str
+    teacher_apex: str | None = None
+    teacher_state: str | None = None
+    employment_type: str | None = None
+    teacher_status: str | None = None
+
+
+class TeacherSearchResponse(BaseModel):
+    items: list[TeacherSearchItem]
+
+
 class TeacherInactiveRequest(BaseModel):
     course_type_ids: list[str] = Field(default_factory=list)
     employment_type: str = "all"
@@ -123,6 +136,11 @@ class SemanticCacheTestRequest(BaseModel):
 class LoginRequest(BaseModel):
     username: str = Field(..., min_length=1)
     password: str = Field(..., min_length=1)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1)
+    new_password: str = Field(..., min_length=6)
 
 
 class UserResponse(BaseModel):

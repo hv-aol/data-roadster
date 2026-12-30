@@ -57,11 +57,16 @@ export function ApexPerformanceView({ meta }: ApexPerformanceViewProps) {
     <div className="space-y-5">
       <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <MapPin className="h-4 w-4 text-indigo-600" />
-            <h2 className="text-sm font-semibold text-slate-900">
-              Apex Performance (By Teacher Base Apex)
-            </h2>
+          <div>
+            <div className="flex items-center gap-2">
+              <MapPin className="h-4 w-4 text-indigo-600" />
+              <h2 className="text-sm font-semibold text-slate-900">
+                Apex Performance (By Teacher Base Apex)
+              </h2>
+            </div>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              Filters by <span className="font-medium text-slate-700">where the teacher is based</span> (Teacher Base Apex) — includes all eligible teachers for the selected courses (even with 0 courses taught) and counts all courses they taught anywhere in India.
+            </p>
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -151,11 +156,17 @@ export function ApexPerformanceView({ meta }: ApexPerformanceViewProps) {
 
       {data && (
         <>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
             <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-              <p className="text-[11px] font-medium text-slate-500">Teachers Matched</p>
+              <p className="text-[11px] font-medium text-slate-500">Zero-Course Teachers</p>
               <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
-                {Number(data.summary.teachers_matched ?? 0).toLocaleString()}
+                {Number(data.summary.zero_course_teachers ?? 0).toLocaleString()}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+              <p className="text-[11px] font-medium text-slate-500">Non-Zero Course Teachers</p>
+              <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
+                {Number(data.summary.non_zero_course_teachers ?? 0).toLocaleString()}
               </p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">

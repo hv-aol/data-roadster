@@ -121,6 +121,19 @@ export interface TeacherDetailsResponse {
   ttc_journey: DataFrameResponse;
 }
 
+export interface TeacherSearchItem {
+  teacher_code: string;
+  teacher_name: string;
+  teacher_apex?: string | null;
+  teacher_state?: string | null;
+  employment_type?: string | null;
+  teacher_status?: string | null;
+}
+
+export interface TeacherSearchResponse {
+  items: TeacherSearchItem[];
+}
+
 export interface TeacherInactiveResponse {
   summary_by_course_type: DataFrameResponse;
   teachers: DataFrameResponse;

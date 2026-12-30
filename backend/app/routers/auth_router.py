@@ -6,11 +6,12 @@ from ..auth import (
     SESSION_COOKIE_NAME,
     TOKEN_TTL_SECONDS,
     AuthenticatedUser,
+    change_user_password,
     create_session_token,
     get_current_user,
     verify_user_credentials,
 )
-from ..schemas import LoginRequest, UserResponse
+from ..schemas import ChangePasswordRequest, LoginRequest, UserResponse
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -46,3 +47,21 @@ def logout(response: Response) -> dict[str, str]:
 @router.get("/me", response_model=UserResponse)
 def me(user: AuthenticatedUser = Depends(get_current_user)) -> UserResponse:
     return UserResponse(user_name=user.user_name, desk_ids=user.desk_ids, role=user.role)
+
+
+@router.post("/change-password")
+def change_password(
+    req: ChangePasswordRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, str]:
+    if req.new_password == req.current_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must be different from current password.",
+        )
+    if not change_user_password(user.user_name, req.current_password, req.new_password):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect.",
+        )
+    return {"status": "password_updated"}

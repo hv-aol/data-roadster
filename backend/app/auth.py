@@ -134,6 +134,19 @@ def update_user_role(user_name: str, role: str) -> bool:
         return cur.rowcount > 0
 
 
+def change_user_password(user_name: str, current_password: str, new_password: str) -> bool:
+    if not verify_user_credentials(user_name, current_password):
+        return False
+    hashed = bcrypt.hashpw(new_password.encode("utf-8"), bcrypt.gensalt(rounds=12)).decode("utf-8")
+    with _connect_users_db() as conn:
+        cur = conn.execute(
+            "UPDATE users SET enc_password = ? WHERE user_name = ? AND active = 1",
+            (hashed, user_name.strip()),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
 def verify_user_credentials(user_name: str, plain_password: str) -> AuthenticatedUser | None:
     init_users_db()
     with _connect_users_db() as conn:
