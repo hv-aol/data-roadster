@@ -10,12 +10,13 @@ interface Props {
 
 type DeskReportId = "ip_monthly_matrix";
 
-function defaultMonthRange(): { from: string; to: string } {
+function defaultDateRange(): { from: string; to: string } {
   const now = new Date();
-  const toYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-  const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-  const fromYm = `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, "0")}`;
-  return { from: fromYm, to: toYm };
+  const prevFirst = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const currLast = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+  const fmt = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return { from: fmt(prevFirst), to: fmt(currLast) };
 }
 
 const ZONE_ROW_BG: Record<string, string> = {
@@ -32,10 +33,10 @@ function csvEscape(v: string | number): string {
 }
 
 export function DeskReportsView({ user, isActive = true }: Props) {
-  const defaults = useMemo(() => defaultMonthRange(), []);
+  const defaults = useMemo(() => defaultDateRange(), []);
   const [selectedReport, setSelectedReport] = useState<DeskReportId>("ip_monthly_matrix");
-  const [monthFrom, setMonthFrom] = useState(defaults.from);
-  const [monthTo, setMonthTo] = useState(defaults.to);
+  const [dateFrom, setDateFrom] = useState(defaults.from);
+  const [dateTo, setDateTo] = useState(defaults.to);
   const [data, setData] = useState<IpMonthlyMatrixResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,14 +48,14 @@ export function DeskReportsView({ user, isActive = true }: Props) {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchIpMonthlyMatrix({ month_from: monthFrom, month_to: monthTo });
+      const res = await fetchIpMonthlyMatrix({ date_from: dateFrom, date_to: dateTo });
       setData(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load desk report.");
     } finally {
       setLoading(false);
     }
-  }, [monthFrom, monthTo]);
+  }, [dateFrom, dateTo]);
 
   useEffect(() => {
     if (!isActive || !canSeeChildTeen || data) return;
@@ -71,10 +72,12 @@ export function DeskReportsView({ user, isActive = true }: Props) {
         `${m.label} Vacation # Courses`,
         `${m.label} Vacation # Pax`,
         `${m.label} Combined # Courses`,
-        `${m.label} Combined # Pax`
+        `${m.label} Combined # Pax`,
+        `${m.label} IP2 # Courses`,
+        `${m.label} IP2 # Pax`
       );
     }
-    headers.push("Total Courses", "Total Pax");
+    headers.push("Total Courses (Gen+Vac)", "Total Pax (Gen+Vac)", "Total IP2 Courses", "Total IP2 Pax");
 
     const formatRow = (r: IpMonthlyMatrixRow) => {
       const cols: (string | number)[] = [r.apex_name];
@@ -86,10 +89,12 @@ export function DeskReportsView({ user, isActive = true }: Props) {
           c?.vacation_courses ?? 0,
           c?.vacation_pax ?? 0,
           c?.combined_courses ?? 0,
-          c?.combined_pax ?? 0
+          c?.combined_pax ?? 0,
+          c?.ip2_courses ?? 0,
+          c?.ip2_pax ?? 0
         );
       }
-      cols.push(r.total_courses, r.total_pax);
+      cols.push(r.total_courses, r.total_pax, r.total_ip2_courses, r.total_ip2_pax);
       return cols.map(csvEscape).join(",");
     };
 
@@ -98,7 +103,7 @@ export function DeskReportsView({ user, isActive = true }: Props) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `ip_monthly_apex_matrix_${monthFrom}_to_${monthTo}.csv`;
+    a.download = `ip_monthly_apex_matrix_${dateFrom}_to_${dateTo}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -137,18 +142,18 @@ export function DeskReportsView({ user, isActive = true }: Props) {
             <label className="flex items-center gap-1.5 text-xs text-slate-600">
               <span>From</span>
               <input
-                type="month"
-                value={monthFrom}
-                onChange={(e) => setMonthFrom(e.target.value)}
+                type="date"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
                 className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
               />
             </label>
             <label className="flex items-center gap-1.5 text-xs text-slate-600">
               <span>To</span>
               <input
-                type="month"
-                value={monthTo}
-                onChange={(e) => setMonthTo(e.target.value)}
+                type="date"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
                 className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
               />
             </label>
@@ -175,8 +180,8 @@ export function DeskReportsView({ user, isActive = true }: Props) {
         </div>
 
         <p className="mt-2.5 text-[11px] text-slate-500">
-          General IP (<code>900, 903, 925</code>) vs Vacation (<code>913, 914</code>) by Apex — non-cancelled courses &amp;{" "}
-          <strong>registered</strong> participants.
+          General IP (<code>900, 903</code>) vs Vacation (<code>913, 914</code>) — Combined &amp; Totals sum General + Vacation only;{" "}
+          IP2 (<code>925</code>) is shown separately — non-cancelled courses &amp; <strong>registered</strong> participants.
         </p>
       </div>
 
@@ -197,15 +202,21 @@ export function DeskReportsView({ user, isActive = true }: Props) {
                     States / Apex
                   </th>
                   {data.months.map((m) => (
-                    <th key={m.key} colSpan={6} className="border-r border-slate-300 bg-orange-100/80 px-2 py-1.5">
+                    <th key={m.key} colSpan={8} className="border-r border-slate-300 bg-orange-100/80 px-2 py-1.5">
                       {m.label}
                     </th>
                   ))}
                   <th rowSpan={2} className="border-r border-slate-300 bg-emerald-100 px-2 py-1.5">
                     Total Courses
                   </th>
-                  <th rowSpan={2} className="bg-emerald-100 px-2 py-1.5">
+                  <th rowSpan={2} className="border-r border-slate-300 bg-emerald-100 px-2 py-1.5">
                     Total Pax
+                  </th>
+                  <th rowSpan={2} className="border-r border-slate-300 bg-indigo-100 px-2 py-1.5">
+                    Total IP2 Courses
+                  </th>
+                  <th rowSpan={2} className="bg-indigo-100 px-2 py-1.5">
+                    Total IP2 Pax
                   </th>
                 </tr>
                 <tr className="border-b border-slate-300 text-center font-semibold text-slate-800">
@@ -220,6 +231,9 @@ export function DeskReportsView({ user, isActive = true }: Props) {
                       <th colSpan={2} className="border-r border-slate-300 bg-white px-2 py-1">
                         Combined IP
                       </th>
+                      <th colSpan={2} className="border-r border-slate-300 bg-indigo-50 px-2 py-1">
+                        IP2 (925)
+                      </th>
                     </Fragment>
                   ))}
                 </tr>
@@ -232,17 +246,21 @@ export function DeskReportsView({ user, isActive = true }: Props) {
                       <th className="border-r border-slate-300 bg-slate-50 px-2 py-1"># Pax</th>
                       <th className="border-r border-slate-200 bg-slate-50 px-2 py-1"># Courses</th>
                       <th className="border-r border-slate-300 bg-slate-50 px-2 py-1"># Pax</th>
+                      <th className="border-r border-slate-200 bg-indigo-50/60 px-2 py-1"># Courses</th>
+                      <th className="border-r border-slate-300 bg-indigo-50/60 px-2 py-1"># Pax</th>
                     </Fragment>
                   ))}
                   <th className="border-r border-slate-300 bg-emerald-50 px-2 py-1"># Courses</th>
-                  <th className="bg-emerald-50 px-2 py-1"># Pax</th>
+                  <th className="border-r border-slate-300 bg-emerald-50 px-2 py-1"># Pax</th>
+                  <th className="border-r border-slate-300 bg-indigo-50 px-2 py-1"># Courses</th>
+                  <th className="bg-indigo-50 px-2 py-1"># Pax</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {data.rows.length === 0 ? (
                   <tr>
-                    <td colSpan={3 + data.months.length * 6} className="px-4 py-6 text-center text-slate-500">
-                      No matching courses found for the selected month range.
+                    <td colSpan={5 + data.months.length * 8} className="px-4 py-6 text-center text-slate-500">
+                      No matching courses found for the selected date range.
                     </td>
                   </tr>
                 ) : (
@@ -273,14 +291,26 @@ export function DeskReportsView({ user, isActive = true }: Props) {
                             <td className="border-r border-slate-300 px-2 py-1.5 text-right font-medium tabular-nums">
                               {c?.combined_pax ?? 0}
                             </td>
+                            <td className="border-r border-slate-200 bg-indigo-50/30 px-2 py-1.5 text-right tabular-nums">
+                              {c?.ip2_courses ?? 0}
+                            </td>
+                            <td className="border-r border-slate-300 bg-indigo-50/30 px-2 py-1.5 text-right tabular-nums">
+                              {c?.ip2_pax ?? 0}
+                            </td>
                           </Fragment>
                         );
                       })}
                       <td className="border-r border-slate-300 px-2 py-1.5 text-right font-semibold tabular-nums">
                         {row.total_courses.toLocaleString()}
                       </td>
-                      <td className="px-2 py-1.5 text-right font-semibold tabular-nums">
+                      <td className="border-r border-slate-300 px-2 py-1.5 text-right font-semibold tabular-nums">
                         {row.total_pax.toLocaleString()}
+                      </td>
+                      <td className="border-r border-slate-300 bg-indigo-50/40 px-2 py-1.5 text-right font-semibold tabular-nums">
+                        {row.total_ip2_courses.toLocaleString()}
+                      </td>
+                      <td className="bg-indigo-50/40 px-2 py-1.5 text-right font-semibold tabular-nums">
+                        {row.total_ip2_pax.toLocaleString()}
                       </td>
                     </tr>
                   ))
@@ -313,14 +343,26 @@ export function DeskReportsView({ user, isActive = true }: Props) {
                         <td className="border-r border-slate-300 px-2 py-2 text-right tabular-nums">
                           {(c?.combined_pax ?? 0).toLocaleString()}
                         </td>
+                        <td className="border-r border-slate-200 bg-indigo-50/50 px-2 py-2 text-right tabular-nums">
+                          {(c?.ip2_courses ?? 0).toLocaleString()}
+                        </td>
+                        <td className="border-r border-slate-300 bg-indigo-50/50 px-2 py-2 text-right tabular-nums">
+                          {(c?.ip2_pax ?? 0).toLocaleString()}
+                        </td>
                       </Fragment>
                     );
                   })}
                   <td className="border-r border-slate-300 bg-emerald-100/70 px-2 py-2 text-right tabular-nums">
                     {data.grand_total.total_courses.toLocaleString()}
                   </td>
-                  <td className="bg-emerald-100/70 px-2 py-2 text-right tabular-nums">
+                  <td className="border-r border-slate-300 bg-emerald-100/70 px-2 py-2 text-right tabular-nums">
                     {data.grand_total.total_pax.toLocaleString()}
+                  </td>
+                  <td className="border-r border-slate-300 bg-indigo-100/70 px-2 py-2 text-right tabular-nums">
+                    {data.grand_total.total_ip2_courses.toLocaleString()}
+                  </td>
+                  <td className="bg-indigo-100/70 px-2 py-2 text-right tabular-nums">
+                    {data.grand_total.total_ip2_pax.toLocaleString()}
                   </td>
                 </tr>
               </tfoot>

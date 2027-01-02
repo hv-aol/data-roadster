@@ -99,6 +99,8 @@ export interface IpMonthlyMatrixCell {
   vacation_pax: number;
   combined_courses: number;
   combined_pax: number;
+  ip2_courses: number;
+  ip2_pax: number;
 }
 
 export interface IpMonthlyMatrixRow {
@@ -107,6 +109,8 @@ export interface IpMonthlyMatrixRow {
   by_month: Record<string, IpMonthlyMatrixCell>;
   total_courses: number;
   total_pax: number;
+  total_ip2_courses: number;
+  total_ip2_pax: number;
 }
 
 export interface IpMonthlyMatrixResponse {

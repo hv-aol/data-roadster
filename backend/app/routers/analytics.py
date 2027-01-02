@@ -19,6 +19,8 @@ from ..constants import (
     CHILD_TEEN_DESK_ID,
     DESK_27_ID,
     HP_DESK_ID,
+    IP_2_COURSE_IDS,
+    IP_ALL_COURSE_IDS,
     IP_COMBINED_COURSE_IDS,
     IP_GENERAL_COURSE_IDS,
     IP_VACATION_COURSE_IDS,
@@ -768,14 +770,7 @@ def _parse_ym(ym: str) -> tuple[int, int]:
     return yr, mo
 
 
-def _build_month_list(month_from: str, month_to: str) -> tuple[list[IpMonthlyMatrixMonth], date, date]:
-    y1, m1 = _parse_ym(month_from)
-    y2, m2 = _parse_ym(month_to)
-    start_date = date(y1, m1, 1)
-    end_exclusive = date(y2 + 1, 1, 1) if m2 == 12 else date(y2, m2 + 1, 1)
-    if start_date >= end_exclusive:
-        raise HTTPException(status_code=400, detail="month_from must be on or before month_to.")
-
+def _build_month_list(y1: int, m1: int, y2: int, m2: int) -> list[IpMonthlyMatrixMonth]:
     months: list[IpMonthlyMatrixMonth] = []
     cur_y, cur_m = y1, m1
     while (cur_y, cur_m) <= (y2, m2):
@@ -784,7 +779,26 @@ def _build_month_list(month_from: str, month_to: str) -> tuple[list[IpMonthlyMat
         if len(months) > 12:
             raise HTTPException(status_code=400, detail="Month range cannot exceed 12 months.")
         cur_y, cur_m = (cur_y + 1, 1) if cur_m == 12 else (cur_y, cur_m + 1)
-    return months, start_date, end_exclusive
+    return months
+
+
+def _resolve_ip_matrix_window(req: IpMonthlyMatrixRequest) -> tuple[list[IpMonthlyMatrixMonth], date, date]:
+    if req.date_from is not None and req.date_to is not None:
+        if req.date_from > req.date_to:
+            raise HTTPException(status_code=400, detail="date_from must be on or before date_to.")
+        start_date = req.date_from
+        end_exclusive = req.date_to + timedelta(days=1)
+        months = _build_month_list(req.date_from.year, req.date_from.month, req.date_to.year, req.date_to.month)
+        return months, start_date, end_exclusive
+    if req.month_from and req.month_to:
+        y1, m1 = _parse_ym(req.month_from)
+        y2, m2 = _parse_ym(req.month_to)
+        start_date = date(y1, m1, 1)
+        end_exclusive = date(y2 + 1, 1, 1) if m2 == 12 else date(y2, m2 + 1, 1)
+        if start_date >= end_exclusive:
+            raise HTTPException(status_code=400, detail="month_from must be on or before month_to.")
+        return _build_month_list(y1, m1, y2, m2), start_date, end_exclusive
+    raise HTTPException(status_code=400, detail="Provide both date_from and date_to (or month_from and month_to).")
 
 
 @router.post("/reports/desk/ip-monthly-matrix", response_model=IpMonthlyMatrixResponse)
@@ -796,12 +810,12 @@ def get_ip_monthly_apex_matrix(
         raise HTTPException(status_code=403, detail="This report is restricted to Child & Teen desk.")
 
     try:
-        months, date_from, date_to_exclusive = _build_month_list(req.month_from, req.month_to)
+        months, date_from, date_to_exclusive = _resolve_ip_matrix_window(req)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     desk_ids = user.desk_ids
-    cache_key = (get_backend_mode(), tuple(sorted(desk_ids)), req.month_from, req.month_to)
+    cache_key = (get_backend_mode(), tuple(sorted(desk_ids)), date_from, date_to_exclusive)
     cached = _cache_get(_DESK_MATRIX_CACHE, cache_key)
     if cached is not None:
         return cached
@@ -810,7 +824,8 @@ def get_ip_monthly_apex_matrix(
         load_query_file("ip_monthly_apex_matrix.sql")
         .replace("{{GENERAL_IDS}}", sql_string_list(IP_GENERAL_COURSE_IDS))
         .replace("{{VACATION_IDS}}", sql_string_list(IP_VACATION_COURSE_IDS))
-        .replace("{{COMBINED_IDS}}", sql_string_list(IP_COMBINED_COURSE_IDS))
+        .replace("{{IP2_IDS}}", sql_string_list(IP_2_COURSE_IDS))
+        .replace("{{ALL_IDS}}", sql_string_list(IP_ALL_COURSE_IDS))
     )
     params = {"date_from": date_from, "date_to_exclusive": date_to_exclusive}
     df = run_query(sql, params, desk_ids=desk_ids)
@@ -830,9 +845,13 @@ def get_ip_monthly_apex_matrix(
             if cat == "general":
                 cell.general_courses += courses
                 cell.general_pax += pax
-            else:
+            elif cat == "vacation":
                 cell.vacation_courses += courses
                 cell.vacation_pax += pax
+            elif cat == "ip2":
+                cell.ip2_courses += courses
+                cell.ip2_pax += pax
+            # Combined IP sums only General + Vacation; IP2 (925) remains separate.
             cell.combined_courses = cell.general_courses + cell.vacation_courses
             cell.combined_pax = cell.general_pax + cell.vacation_pax
 
@@ -844,6 +863,8 @@ def get_ip_monthly_apex_matrix(
     grand_by_month = {m.key: IpMonthlyMatrixCell() for m in months}
     grand_courses = 0
     grand_pax = 0
+    grand_ip2_courses = 0
+    grand_ip2_pax = 0
 
     for apex in sorted(by_apex.keys(), key=_sort_key):
         apex_map = by_apex[apex]
@@ -851,10 +872,14 @@ def get_ip_monthly_apex_matrix(
         zone = rank_info[1] if rank_info else "other"
         row_courses = 0
         row_pax = 0
+        row_ip2_courses = 0
+        row_ip2_pax = 0
         for m in months:
             c = apex_map[m.key]
             row_courses += c.combined_courses
             row_pax += c.combined_pax
+            row_ip2_courses += c.ip2_courses
+            row_ip2_pax += c.ip2_pax
             g = grand_by_month[m.key]
             g.general_courses += c.general_courses
             g.general_pax += c.general_pax
@@ -862,8 +887,12 @@ def get_ip_monthly_apex_matrix(
             g.vacation_pax += c.vacation_pax
             g.combined_courses += c.combined_courses
             g.combined_pax += c.combined_pax
+            g.ip2_courses += c.ip2_courses
+            g.ip2_pax += c.ip2_pax
         grand_courses += row_courses
         grand_pax += row_pax
+        grand_ip2_courses += row_ip2_courses
+        grand_ip2_pax += row_ip2_pax
         rows.append(
             IpMonthlyMatrixRow(
                 apex_name=apex,
@@ -871,6 +900,8 @@ def get_ip_monthly_apex_matrix(
                 by_month=apex_map,
                 total_courses=row_courses,
                 total_pax=row_pax,
+                total_ip2_courses=row_ip2_courses,
+                total_ip2_pax=row_ip2_pax,
             )
         )
 
@@ -880,6 +911,8 @@ def get_ip_monthly_apex_matrix(
         by_month=grand_by_month,
         total_courses=grand_courses,
         total_pax=grand_pax,
+        total_ip2_courses=grand_ip2_courses,
+        total_ip2_pax=grand_ip2_pax,
     )
     resp = IpMonthlyMatrixResponse(
         months=months,

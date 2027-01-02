@@ -105,10 +105,10 @@ export async function fetchApexPerformance(payload: {
 }
 
 export async function fetchIpMonthlyMatrix(payload: {
-  month_from: string;
-  month_to: string;
+  date_from: string;
+  date_to: string;
 }): Promise<IpMonthlyMatrixResponse> {
-  const key = `ip_monthly_matrix:${payload.month_from}:${payload.month_to}`;
+  const key = `ip_monthly_matrix:${payload.date_from}:${payload.date_to}`;
   const cached = REPORT_CACHE.get(key) as IpMonthlyMatrixResponse | undefined;
   if (cached) return cached;
   const res = await requestJson<IpMonthlyMatrixResponse>("/api/reports/desk/ip-monthly-matrix", {

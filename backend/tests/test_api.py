@@ -673,7 +673,7 @@ def test_ip_monthly_apex_matrix_endpoint():
         _login(client, "ct_analyst", "ct123")
         res = client.post(
             "/api/reports/desk/ip-monthly-matrix",
-            json={"month_from": "2026-01", "month_to": "2026-12"},
+            json={"date_from": "2026-01-01", "date_to": "2026-12-31"},
         )
         assert res.status_code == 200
         body = res.json()
@@ -681,12 +681,24 @@ def test_ip_monthly_apex_matrix_endpoint():
         assert body["grand_total"]["apex_name"] == "Grand Total"
         assert body["grand_total"]["total_courses"] >= 0
         assert body["grand_total"]["total_pax"] >= 0
+        assert body["grand_total"]["total_ip2_courses"] >= 0
+        assert body["grand_total"]["total_ip2_pax"] >= 0
         for row in body["rows"]:
+            for m in body["months"]:
+                cell = row["by_month"][m["key"]]
+                assert cell["combined_courses"] == cell["general_courses"] + cell["vacation_courses"]
+                assert cell["combined_pax"] == cell["general_pax"] + cell["vacation_pax"]
             assert row["total_courses"] == sum(
                 row["by_month"][m["key"]]["combined_courses"] for m in body["months"]
             )
             assert row["total_pax"] == sum(
                 row["by_month"][m["key"]]["combined_pax"] for m in body["months"]
+            )
+            assert row["total_ip2_courses"] == sum(
+                row["by_month"][m["key"]]["ip2_courses"] for m in body["months"]
+            )
+            assert row["total_ip2_pax"] == sum(
+                row["by_month"][m["key"]]["ip2_pax"] for m in body["months"]
             )
 
         # HP-only user (desk 22, not Child & Teen desk 1) is forbidden
