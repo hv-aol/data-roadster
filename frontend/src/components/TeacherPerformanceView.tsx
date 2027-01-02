@@ -101,10 +101,10 @@ export function TeacherPerformanceView({ meta, deskIds }: TeacherPerformanceView
           <div>
             <div className="flex items-center gap-2">
               <Users className="h-4 w-4 text-indigo-600" />
-              <h2 className="text-sm font-semibold text-slate-900">Teacher Performance</h2>
+              <h2 className="text-sm font-semibold text-slate-900">Course &amp; Teacher Activity</h2>
             </div>
             <p className="mt-0.5 text-[11px] text-slate-500">
-              Filters by <span className="font-medium text-slate-700">where the course happened</span> (Course Apex &amp; State) — shows courses conducted in that Apex regardless of the teacher&apos;s home Apex.
+              Filters by <span className="font-medium text-slate-700">where the course happened</span> (Course Apex &amp; State) — shows courses conducted in that Apex regardless of the teacher&apos;s Base Apex.
             </p>
           </div>
           <div className="flex items-center gap-2">

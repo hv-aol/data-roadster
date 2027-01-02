@@ -61,7 +61,7 @@ export function ApexPerformanceView({ meta }: ApexPerformanceViewProps) {
             <div className="flex items-center gap-2">
               <MapPin className="h-4 w-4 text-indigo-600" />
               <h2 className="text-sm font-semibold text-slate-900">
-                Apex Performance (By Teacher Base Apex)
+                Teacher Performance (By Base Apex)
               </h2>
             </div>
             <p className="mt-0.5 text-[11px] text-slate-500">

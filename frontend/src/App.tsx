@@ -60,9 +60,9 @@ function hasMinRole(userRole: UserRole | undefined, minRole: UserRole = "user"):
 
 const NAV_ITEMS: { id: TabId; label: string; subtitle: string; icon: typeof BarChart2; minRole?: UserRole; experimental?: boolean }[] = [
   { id: "overview", label: "Overview", subtitle: "Organization KPIs", icon: BarChart2, minRole: "user" },
-  { id: "teachers", label: "Teacher Performance", subtitle: "Codes & Attendance", icon: GraduationCap, minRole: "user" },
+  { id: "teachers", label: "Course & Teacher Activity", subtitle: "By Course Location & Pax", icon: GraduationCap, minRole: "user" },
   { id: "teacher_details", label: "Teacher Details", subtitle: "Profile & TTC Journey", icon: UserCheck, minRole: "user" },
-  { id: "apex_performance", label: "Apex Performance", subtitle: "Teachers by Base Apex", icon: MapPin, minRole: "user" },
+  { id: "apex_performance", label: "Teacher Performance", subtitle: "By Teacher Base Apex", icon: MapPin, minRole: "user" },
   { id: "inactive_teachers", label: "Inactive Teachers", subtitle: "Eligible · Not Taught", icon: UserX, minRole: "power_user" },
   { id: "courses", label: "Course Explorer", subtitle: "Apex, District & Desk", icon: BookOpen, minRole: "user" },
   { id: "desk_reports", label: "Desk Reports", subtitle: "Desk-Specific Matrices", icon: Table2, minRole: "user" },
